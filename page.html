@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Handshake Prototype</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,500;6..72,600&family=Outfit:wght@400;500;600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a portfolio case study, calm and exact, read by hiring managers
+   IDEA a protocol sequence diagram: two parties, messages crossing between them, one step at a time
+   PICTURE the live handshake itself, a customer agent and a utility gateway trading real tool calls
+   COLOUR white ground, ink, ultramarine for the agent's moves, quiet green/amber/rose for readiness
+   TYPE Newsreader for titles, Outfit for text (matches the portfolio), mono only inside protocol messages
+   LAYOUT laptop: title band, then demo full width with phase rail; phone: title, rail, one-column steps */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d0e18);--ink:light-dark(#14110f,#ecebf3);--soft:light-dark(#5d6070,#a3a6b8);--line:light-dark(#e4e5ea,#262838);--panel:light-dark(#f6f7f9,#151726);--ultra:light-dark(#1d2bd8,#8d97ff);--ultra-bg:light-dark(#eef0ff,#1b1f45);--ok:light-dark(#dff3e4,#16301f);--ok-ink:light-dark(#17602c,#8fdca3);--warn:light-dark(#fdf1d6,#33290f);--warn-ink:light-dark(#7a5300,#f0c96a);--no:light-dark(#fbe3e6,#3a1820);--no-ink:light-dark(#9b1c31,#f3a0ae)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Outfit,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-inline:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2,h3{font-family:Newsreader,Georgia,serif;font-weight:600;letter-spacing:-.02em;line-height:1.1;margin:0}
+h1{font-size:clamp(34px,5vw,52px);text-wrap:balance;max-width:16ch}
+h2{font-size:clamp(26px,3vw,34px);margin-bottom:14px;text-wrap:balance}
+h3{font-size:20px;margin-bottom:6px}
+p{margin:0 0 12px;max-width:68ch}
+a{color:var(--ultra)}
+.lede{font-size:19px;color:var(--ink);max-width:60ch;margin-top:16px}
+.meta{font-size:14px;color:var(--soft);margin-top:10px}
+.head{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:40px;align-items:end}
+.facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.facts div{background:var(--bg);padding:14px}
+.facts b{display:block;font-family:Newsreader,Georgia,serif;font-size:30px;line-height:1;white-space:nowrap}
+.facts span{font-size:13px;color:var(--soft)}
+/* demo */
+.demo{border:1px solid var(--line);border-radius:14px;background:var(--panel);overflow:hidden}
+.bar{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid var(--line);background:var(--bg)}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:999px;padding:3px;gap:2px;flex-wrap:wrap}
+.seg button{border:0;background:transparent;color:var(--ink);font:500 14px Outfit,sans-serif;padding:8px 14px;border-radius:999px;cursor:pointer;min-height:40px}
+.seg button[aria-pressed=true]{background:var(--ultra);color:#fff}
+.btn{border:1px solid var(--ultra);background:var(--ultra);color:#fff;font:600 15px Outfit,sans-serif;padding:10px 18px;border-radius:999px;cursor:pointer;min-height:44px}
+.btn.ghost{background:transparent;color:var(--ultra)}
+.btn:disabled{opacity:.4;cursor:default}
+button:focus-visible{outline:3px solid var(--ultra);outline-offset:2px}
+.rail{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));padding:16px 18px 6px;gap:6px;list-style:none;margin:0}
+.rail li{font-size:13px;color:var(--soft);border-top:4px solid var(--line);padding-top:6px;line-height:1.3}
+.rail li.done{border-color:var(--ultra);color:var(--ink)}
+.rail li.now{border-color:var(--ultra);color:var(--ultra);font-weight:600}
+.lanes{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0;padding:6px 18px 0;font-size:13px;color:var(--soft)}
+.lanes div:last-child{text-align:right}
+.steps{padding:6px 18px 18px;display:grid;gap:14px}
+.step{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;align-items:start;animation:in .35s ease}
+@keyframes in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.step{animation:none}}
+.say{background:var(--ultra-bg);border-radius:4px 14px 14px 14px;padding:12px 14px}
+.say h4,.got h4{margin:0 0 4px;font:600 13px Outfit,sans-serif;color:var(--soft)}
+.say p,.got p{margin:0 0 6px}
+.got{background:var(--bg);border:1px solid var(--line);border-radius:14px 4px 14px 14px;padding:12px 14px}
+.calls{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+.call{font:12px "JetBrains Mono",ui-monospace,monospace;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:2px 7px;white-space:nowrap}
+.tag{display:inline-block;font-size:12px;font-weight:600;border-radius:999px;padding:1px 8px;margin-left:4px;white-space:nowrap}
+.t-pub{background:var(--ok);color:var(--ok-ink)}.t-scope{background:var(--warn);color:var(--warn-ink)}.t-hs{background:var(--ultra-bg);color:var(--ultra)}
+ul.res{margin:4px 0 0;padding-left:18px}
+ul.res li{margin:2px 0}
+.yes{color:var(--ok-ink);font-weight:600}.no{color:var(--no-ink);font-weight:600}
+details{margin-top:8px}
+summary{cursor:pointer;font-size:13px;color:var(--soft)}
+pre{font:12px/1.5 "JetBrains Mono",ui-monospace,monospace;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px;overflow-x:auto;max-height:280px;margin:6px 0 0}
+.consent{border:2px solid var(--ultra);border-radius:12px;padding:14px;background:var(--bg)}
+.consent ul{margin:6px 0 10px;padding-left:18px}
+.money{font-family:Newsreader,Georgia,serif;font-size:28px;white-space:nowrap}
+.rows{display:grid;gap:6px;margin:6px 0}
+.row{display:grid;grid-template-columns:minmax(0,9em) minmax(0,1fr) auto;gap:8px;align-items:center;font-size:14px}
+.track{height:12px;background:var(--line);border-radius:6px;overflow:hidden}
+.fill{height:100%;background:var(--soft);border-radius:6px}
+.fill.best{background:var(--ultra)}
+.row b{white-space:nowrap;font-variant-numeric:tabular-nums}
+.foot{display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between;align-items:center;padding:14px 18px;border-top:1px solid var(--line);background:var(--bg)}
+.small{font-size:13px;color:var(--soft)}
+/* sections */
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:40px}
+.journey{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;margin-top:10px}
+.stage{border-radius:10px;padding:12px;font-size:14px;line-height:1.4}
+.stage b{display:block;font-size:15px;margin-bottom:4px}
+.s-ok{background:var(--ok)}.s-warn{background:var(--warn)}.s-no{background:var(--no)}
+.key{display:flex;flex-wrap:wrap;gap:14px;font-size:13px;color:var(--soft);margin-top:10px}
+.key i{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-1px;margin-right:5px}
+.stack{display:grid;gap:6px}
+.layer{display:grid;grid-template-columns:minmax(0,10em) minmax(0,1fr) minmax(0,1fr);gap:12px;border:1px solid var(--line);border-radius:10px;padding:12px 14px;font-size:14px;align-items:start}
+.layer b{font-size:15px}
+.layer em{font-style:normal;color:var(--soft)}
+.rules{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:6px}
+.rule{border-top:3px solid var(--ultra);padding-top:10px}
+.rule p{font-size:15px}
+code{font:14px "JetBrains Mono",ui-monospace,monospace;overflow-wrap:anywhere}
+footer{border-top:1px solid var(--line);font-size:14px;color:var(--soft)}
+@media(max-width:900px){.head,.grid2{grid-template-columns:minmax(0,1fr);gap:24px}.journey{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:640px){.step{grid-template-columns:minmax(0,1fr)}.got{border-radius:4px 14px 14px 14px}.lanes{display:none}.rail{grid-template-columns:repeat(4,minmax(0,1fr))}.journey{grid-template-columns:repeat(2,minmax(0,1fr))}.layer{grid-template-columns:minmax(0,1fr)}.rules{grid-template-columns:minmax(0,1fr)}.facts b{font-size:24px}}
+</style>
+</head>
+<body>
+
+<header class="band">
+  <div class="wrap head">
+    <div>
+      <p class="meta" style="margin:0 0 18px"><a href="/live">← Maggie Dong</a></p>
+      <h1>Agent Handshake: letting customers' AI agents work with a utility</h1>
+      <p class="lede">People are starting to hand life admin to personal AI agents. Buying an EV, moving, or renovating means a dozen separate requests to a utility. This prototype shows how a utility could open a safe door for those agents: public knowledge for anyone, customer data only with consent, and actions only as drafts the customer confirms.</p>
+      <p class="meta">Personal project by Maggie Dong · Nov 2026 · Working MCP server + this interactive demo</p>
+    </div>
+    <div class="facts" aria-label="Prototype at a glance">
+      <div><b>10</b><span>MCP tools</span></div>
+      <div><b>3</b><span>consent scopes</span></div>
+      <div><b>0</b><span>actions without the customer</span></div>
+    </div>
+  </div>
+</header>
+
+<section class="band" style="padding-top:0" aria-labelledby="demo-h">
+  <div class="wrap">
+    <h2 id="demo-h" style="font-size:22px">Run the handshake</h2>
+    <div class="demo">
+      <div class="bar">
+        <div class="seg" role="group" aria-label="Choose a customer">
+          <button id="cA" aria-pressed="true">Customer A: used EV, older home</button>
+          <button id="cB" aria-pressed="false">Customer B: new EV, bigger panel</button>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn ghost" id="reset">Restart</button>
+          <button class="btn" id="next">Start</button>
+        </div>
+      </div>
+      <ol class="rail" id="rail"></ol>
+      <div class="lanes"><div>Customer's personal agent</div><div>Utility agent gateway (MCP server)</div></div>
+      <div class="steps" id="steps" aria-live="polite"></div>
+      <div class="foot">
+        <span class="small">Every step calls the same rule engine as the real MCP server. Customers and prices are synthetic; program rules are modeled on public California utility programs as of Nov 2026.</span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band" aria-labelledby="why-h" style="background:var(--panel)">
+  <div class="wrap">
+    <h2 id="why-h">The problem is the gaps between systems</h2>
+    <div class="grid2">
+      <div>
+        <p>Take one life event: buying an EV. I mapped every touchpoint a California customer hits with their utility. It spans six stages and more than six separate systems: a dealer, a rebate site, a rate calculator, a construction portal, a charger rebate run by a third party, the account page, and a managed-charging partner.</p>
+        <p>No single step is hard. The pain is the handoffs. My favorite example: a customer approved for an income-qualified used-EV rebate must then prove their income again for the charger rebate, by uploading a screenshot of the first approval. The customer is the integration layer.</p>
+      </div>
+      <div>
+        <p>Personal agents are good at exactly this: remembering context, tracking deadlines, and checking rules across programs. But today they have no door to knock on. They can read public web pages, and nothing else.</p>
+        <p>So I asked: what is the smallest door a utility could open that is safe for a regulated company, useful for customers, and built on standards that already exist?</p>
+      </div>
+    </div>
+    <div class="journey" id="journey"></div>
+    <div class="key"><span><i style="background:var(--ok)"></i>Agent can help today with public info</span><span><i style="background:var(--warn)"></i>Needs customer-authorized data (exists via Green Button)</span><span><i style="background:var(--no)"></i>Needs a new utility interface</span></div>
+  </div>
+</section>
+
+<section class="band" aria-labelledby="stack-h">
+  <div class="wrap">
+    <h2 id="stack-h">Built on standards that already exist</h2>
+    <p>Almost nothing here needs inventing. The pieces exist in other industries; nobody has assembled them for utilities yet. The prototype uses the real protocol shape and simulates the parts that need a production identity provider.</p>
+    <div class="stack" id="stack"></div>
+  </div>
+</section>
+
+<section class="band" aria-labelledby="rules-h" style="background:var(--panel)">
+  <div class="wrap">
+    <h2 id="rules-h">Four design rules for a regulated company</h2>
+    <div class="rules">
+      <div class="rule"><h3>Three doors, not one</h3><p>Public tools need no login. Customer data needs a consent token with named scopes. Actions need a separate scope and still stop at a draft.</p></div>
+      <div class="rule"><h3>The agent never presses submit</h3><p>Every write returns <code>requires_human_confirmation: true</code>. The customer confirms in the utility's own app, so liability and consent stay where regulators expect them.</p></div>
+      <div class="rule"><h3>Check rules before suggesting</h3><p>Conflicts between programs are a server tool, not something the agent has to guess. The agent can't recommend an enrollment the rules forbid.</p></div>
+      <div class="rule"><h3>Reuse proof the utility already has</h3><p>Drafts arrive with facts the utility verified itself, like a prior income approval. That removes the screenshot step instead of automating it.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="band" aria-labelledby="learn-h">
+  <div class="wrap grid2">
+    <div>
+      <h2 id="learn-h">What I learned</h2>
+      <p><b>The hard part isn't technical.</b> Utility data-sharing programs expect a registered third party with certificates. A customer's personal assistant isn't one. Who is the legal "third party" when the agent belongs to the customer is the real open question.</p>
+      <p><b>The business case differs from retail energy.</b> In competitive markets, agents threaten to switch customers away. A regulated utility doesn't lose the customer, so the case is lower service cost, fewer rejected applications, and higher program enrollment.</p>
+      <p><b>Start where it's cheap.</b> Three of six journey stages need only public knowledge plus data customers can already share. That's a pilot with almost no new regulatory surface.</p>
+    </div>
+    <div>
+      <h2>Try the server</h2>
+      <p>The gateway is a zero-dependency Node MCP server. Any MCP client, such as Claude Desktop, can connect to it.</p>
+<pre>node server.mjs          # stdio MCP server
+node demo-client.mjs     # scripted agent, full handshake
+
+// claude_desktop_config.json
+{ "mcpServers": { "utility-gateway": {
+    "command": "node",
+    "args": ["/path/to/server.mjs"] } } }</pre>
+      <p class="small" style="margin-top:10px">Next: real OAuth 2.1 consent, signed agent identity, and an A2A agent card so other agents can discover the gateway.</p>
+    </div>
+  </div>
+</section>
+
+<footer class="band">
+  <div class="wrap">
+    <p>Independent personal project. Not affiliated with, endorsed by, or built for any utility. No real customer data or non-public information is used. Program rules are paraphrased from public sources; prices are illustrative.</p>
+  </div>
+</footer>
+
+<script>
+{
+/*__CORE__*/
+
+const TODAY = "2026-11-30";
+const AGENT = "personal-agent";
+const SCEN = {
+  A: {
+    id: "C-1001",
+    intro: "I bought a used EV last month. Can I charge it at home, and what should I sign up for?",
+    vehicle: { condition: "used", type: "BEV", battery_kwh: 65, purchase_date: "2026-10-20" },
+    household: { assistance_programs: ["CALFRESH"] },
+    panel: { panel_amps: 100, charger_amps: 40, large_electric_loads: ["dryer"] },
+    draftType: "charger_rebate_preapproval",
+  },
+  B: {
+    id: "C-1002",
+    intro: "My new EV arrives in two weeks. Set me up so charging is cheap.",
+    vehicle: { condition: "new", type: "BEV", battery_kwh: 80, purchase_date: "2026-11-15" },
+    household: { income_qualified: false },
+    panel: { panel_amps: 200, charger_amps: 48, large_electric_loads: [] },
+    draftType: "rate_change",
+  },
+};
+const PHASES = ["Discover", "Public knowledge", "Consent", "Read data", "Check rules", "Draft", "Customer confirms"];
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const $ = (id) => document.getElementById(id);
+const usd = (n) => "$" + Math.round(n).toLocaleString("en-US");
+const NAMES = { TOU_STANDARD: "Standard time-of-use", EV_WHOLE_HOME: "EV rate (whole home)", EV_SEPARATE_METER: "EV rate (second meter)", ALL_ELECTRIC_HOME: "Electric home rate" };
+const pname = (k) => NAMES[k] || PROGRAMS[k]?.name || k;
+
+let scen = "A", phase = -1, token = null, windowSel = "after_midnight", rpcId = 1;
+
+function rpc(name, args) {
+  const r = callTool(name, args);
+  const req = { jsonrpc: "2.0", id: rpcId, method: "tools/call", params: { name, arguments: args } };
+  const res = r.ok ? { jsonrpc: "2.0", id: rpcId++, result: { structuredContent: r.data, isError: false } } : { jsonrpc: "2.0", id: rpcId++, result: { content: [{ type: "text", text: r.error }], isError: true } };
+  return { name, args, r, req, res };
+}
+const accessOf = (n) => TOOLS.find((t) => t.name === n)?.access || "protocol";
+function chip(n) {
+  const a = accessOf(n);
+  const cls = a === "public" ? "t-pub" : a === "handshake" || a === "protocol" ? "t-hs" : "t-scope";
+  return `<span class="call">${esc(n)}<span class="tag ${cls}">${esc(a)}</span></span>`;
+}
+function wire(calls) {
+  const body = calls.map((c) => "→ " + JSON.stringify(c.req, null, 2) + "\n← " + JSON.stringify(c.res, null, 2)).join("\n\n");
+  return `<details><summary>View JSON-RPC messages</summary><pre>${esc(body)}</pre></details>`;
+}
+function stepHTML(sayTitle, say, calls, gotTitle, got) {
+  return `<div class="step"><div class="say"><h4>${esc(sayTitle)}</h4>${say}<div class="calls">${calls.map((c) => chip(c.name)).join("")}</div></div><div class="got"><h4>${esc(gotTitle)}</h4>${got}${wire(calls)}</div></div>`;
+}
+
+function render0() {
+  const s = SCEN[scen];
+  const init = { name: "initialize", req: { jsonrpc: "2.0", id: 0, method: "initialize", params: { protocolVersion: "2025-06-18", clientInfo: { name: AGENT } } }, res: { jsonrpc: "2.0", id: 0, result: { protocolVersion: "2025-06-18", serverInfo: { name: GATEWAY_INFO.name, version: GATEWAY_INFO.version }, capabilities: { tools: {} } } } };
+  const list = { name: "tools/list", req: { jsonrpc: "2.0", id: 1, method: "tools/list" }, res: { jsonrpc: "2.0", id: 1, result: { tools: TOOLS.map((t) => ({ name: t.name, description: t.description })) } } };
+  rpcId = 2;
+  const groups = {};
+  TOOLS.forEach((t) => (groups[t.access] = (groups[t.access] || 0) + 1));
+  return stepHTML("Customer asks their agent", `<p>“${esc(s.intro)}”</p><p>The agent finds the utility's gateway and asks what it can do.</p>`, [init, list], "Gateway answers",
+    `<p>${TOOLS.length} tools, grouped by what they need:</p><ul class="res">${Object.entries(groups).map(([k, v]) => `<li>${v} × <b>${esc(k)}</b></li>`).join("")}</ul>`);
+}
+function render1() {
+  const s = SCEN[scen];
+  const j = rpc("get_journey_checklist", { life_event: "buy_ev" });
+  const e = rpc("check_rebate_eligibility", { vehicle: s.vehicle, household: s.household, today: TODAY });
+  const p = rpc("estimate_panel_readiness", s.panel);
+  const res = e.r.data.results.map((x) => `<li><span class="${x.eligible ? "yes" : "no"}">${x.eligible ? "Eligible" : "Not eligible"}</span>: ${esc(pname(x.program))}${x.eligible && x.apply_by ? ` · apply by ${esc(x.apply_by)}` : ""}${!x.eligible && x.reasons.length ? ` · ${esc(x.reasons[0])}` : ""}${x.eligible && x.must_do_first?.length ? ` · <b>${esc(x.must_do_first[0])}</b>` : ""}</li>`).join("");
+  const verdict = { likely_ok: "Panel likely OK", tight: "Panel is tight", likely_needs_upgrade: "Panel upgrade likely" }[p.r.data.verdict];
+  return stepHTML("No login needed yet", `<p>Before touching any personal data, the agent checks public rules with facts the customer already told it: the car, the purchase date, household programs, and panel size.</p>`, [j, e, p], "Public answers",
+    `<ul class="res">${res}<li><b>${esc(verdict)}</b> (${esc(s.panel.panel_amps)} A): ${esc(p.r.data.next_steps[0])}</li></ul>`);
+}
+function render2(approved) {
+  const s = SCEN[scen];
+  if (!approved) {
+    return `<div class="step"><div class="say"><h4>Agent asks for permission</h4><p>To compare rates on real usage and prepare paperwork, the agent needs the customer's OK. It requests three scopes, nothing more.</p><div class="calls">${chip("request_customer_consent")}</div></div><div class="got"><h4>The customer sees this, from the utility</h4><div class="consent"><b>“${esc(AGENT)}” wants to act for you</b><ul>${Object.values(SCOPES).map((v) => `<li>${esc(v)}</li>`).join("")}</ul><p class="small">It will never submit, sign, or change your rate on its own.</p><button class="btn" id="approve">Approve as the customer</button></div></div></div>`;
+  }
+  const c = rpc("request_customer_consent", { agent_id: AGENT, customer_id: s.id, scopes: Object.keys(SCOPES) });
+  token = c.r.data.consent_token;
+  return stepHTML("Agent asks for permission", `<p>The customer approved on the utility's own screen. In production this is an OAuth 2.1 flow; here it returns a short-lived token.</p>`, [c], "Consent granted",
+    `<p>Token <code>${esc(token)}</code> · expires in 1 hour</p><p class="small">Scopes: ${Object.keys(SCOPES).map(esc).join(", ")}</p>`);
+}
+function compareBlock() {
+  const c = rpc("compare_rate_plans", { consent_token: token, ev_kwh_per_day: 10, charging_window: windowSel });
+  const d = c.r.data, max = Math.max(...d.estimates.map((x) => x.est_monthly_usd));
+  const rows = d.estimates.map((x) => `<div class="row"><span>${esc(pname(x.plan))}</span><div class="track"><div class="fill ${x.plan === d.recommended ? "best" : ""}" style="width:${(x.est_monthly_usd / max) * 100}%"></div></div><b>${usd(x.est_monthly_usd)}/mo</b></div>`).join("");
+  return { c, html: `<div class="rows">${rows}</div><p><span class="money">${usd(d.est_monthly_savings_vs_current)}</span> /mo saved vs. current plan</p><div class="seg" role="group" aria-label="When do you charge?"><button data-w="after_midnight" aria-pressed="${windowSel === "after_midnight"}">Charge after midnight</button><button data-w="on_arrival_6pm" aria-pressed="${windowSel === "on_arrival_6pm"}">Charge at 6 p.m.</button></div>` };
+}
+function render3() {
+  const u = rpc("get_usage_summary", { consent_token: token });
+  const en = rpc("get_enrollments", { consent_token: token });
+  const cb = compareBlock();
+  const list = en.r.data.enrollments.length ? en.r.data.enrollments.map(pname).join(", ") : "none";
+  return stepHTML("Agent reads only what it was allowed", `<p>Usage ${esc(u.r.data.avg_home_kwh_per_day)} kWh/day at home, plus ~10 kWh/day for the car. Current programs: ${esc(list)}.</p>`, [u, en, cb.c], "Rate comparison on real usage", `<div id="cmp">${cb.html}</div>`);
+}
+function render4() {
+  const en = callTool("get_enrollments", { consent_token: token }).data.enrollments;
+  const k = rpc("check_program_conflicts", { current_enrollments: en, proposed: ["MANAGED_CHARGING", "EV_SEPARATE_METER", "EV_WHOLE_HOME"] });
+  const cs = k.r.data.conflicts;
+  const got = cs.length ? `<ul class="res">${cs.map((x) => `<li><span class="no">Blocked</span>: ${esc(pname(x.proposed))}. ${esc(x.why)}.</li>`).join("")}</ul><p class="small">The agent drops these from its advice instead of letting the customer find out after applying.</p>` : `<p><span class="yes">No conflicts.</span> Every option is open to this customer.</p>`;
+  return stepHTML("Agent checks rules before suggesting", `<p>Before recommending anything, the agent asks the gateway which options clash with what the customer already has.</p>`, [k], "Conflict check", got);
+}
+function render5() {
+  const s = SCEN[scen];
+  const fields = s.draftType === "rate_change" ? { new_rate: callTool("compare_rate_plans", { consent_token: token, charging_window: windowSel }).data.recommended } : { charger: "Adjustable 12–48 A, set to 24 A" };
+  const d = rpc("draft_application", { consent_token: token, application_type: s.draftType, fields });
+  const r = d.r.data;
+  const proof = r.verified_by_utility.length ? `<p><span class="yes">Proof reused</span>: ${esc(r.verified_by_utility[0].proof.replace("_", " "))} from ${esc(r.verified_by_utility[0].source)}. No screenshot needed.</p>` : "";
+  return stepHTML("Agent prepares the paperwork", `<p>The agent prefills the application with what the utility already knows. It cannot submit.</p>`, [d], `Draft ${r.draft_id}`,
+    `<p><b>${esc(r.application)}</b></p><ul class="res">${Object.entries(r.prefilled).map(([k, v]) => `<li>${esc(k.replace(/_/g, " "))}: ${esc(NAMES[v] || v)}</li>`).join("")}</ul>${proof}<p class="small">requires_human_confirmation: true</p>`);
+}
+function render6(done) {
+  return `<div class="step"><div class="say"><h4>Agent hands back to the customer</h4><p>“${scen === "A" ? "Your charger rebate draft is ready in the utility app. Get preapproval before the electrician installs anything. I'll remind you to file the used-EV rebate by Dec 31." : "Your rate change is ready in the utility app. Review it and tap confirm. I'll re-check your plan after your first two bills."}”</p></div><div class="got"><h4>Utility app</h4>${done ? `<p><span class="yes">Submitted by the customer.</span> The agent gets a status update, not the controls.</p>` : `<button class="btn" id="confirm">Confirm as the customer</button>`}</div></div>`;
+}
+
+const renders = [render0, render1, () => render2(false), render3, render4, render5, () => render6(false)];
+function rail() {
+  $("rail").innerHTML = PHASES.map((p, i) => `<li class="${i < phase ? "done" : i === phase ? "now" : ""}">${esc(p)}</li>`).join("");
+}
+function advance() {
+  if (phase >= PHASES.length - 1) return;
+  phase++;
+  $("steps").insertAdjacentHTML("beforeend", renders[phase]());
+  rail();
+  const waiting = phase === 2 || phase === PHASES.length - 1;
+  $("next").disabled = waiting;
+  $("next").textContent = phase === -1 ? "Start" : "Next step";
+  $("steps").lastElementChild.scrollIntoView({ block: "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+}
+function reset() {
+  phase = -1; token = null; windowSel = "after_midnight";
+  $("steps").innerHTML = `<p class="small" style="padding:18px 0">Pick a customer, then press Start. You play the customer at two moments: granting consent and confirming the draft.</p>`;
+  $("next").disabled = false; $("next").textContent = "Start";
+  rail();
+}
+$("next").addEventListener("click", () => { if (phase === -1) $("steps").innerHTML = ""; advance(); });
+$("reset").addEventListener("click", reset);
+for (const k of ["A", "B"]) $("c" + k).addEventListener("click", () => {
+  scen = k; $("cA").setAttribute("aria-pressed", k === "A"); $("cB").setAttribute("aria-pressed", k === "B"); reset();
+});
+$("steps").addEventListener("click", (ev) => {
+  const t = ev.target.closest("button");
+  if (!t) return;
+  if (t.id === "approve") { $("steps").lastElementChild.outerHTML = render2(true); $("next").disabled = false; }
+  if (t.id === "confirm") { $("steps").lastElementChild.outerHTML = render6(true); phase = PHASES.length; rail(); }
+  if (t.dataset.w) { windowSel = t.dataset.w; $("cmp").innerHTML = compareBlock().html; }
+});
+
+const JOURNEY = [
+  ["Buy the car", "Rebate rules and a 90-day deadline", "s-ok"],
+  ["Can my home charge?", "Panel capacity, load evaluation", "s-no"],
+  ["Install a charger", "Preapproval, approved contractor", "s-no"],
+  ["Change rate plan", "Compare on real usage", "s-warn"],
+  ["Smart charging", "One demand-response program at a time", "s-no"],
+  ["Everyday driving", "Monthly bill check", "s-warn"],
+];
+$("journey").innerHTML = JOURNEY.map(([a, b, c], i) => `<div class="stage ${c}"><b>${i + 1}. ${esc(a)}</b>${esc(b)}</div>`).join("");
+
+const STACK = [
+  ["Discovery", "MCP server (tools/list); A2A agent card for agent-to-agent", "Real MCP protocol; agent card planned"],
+  ["Agent identity", "Web Bot Auth / signed HTTP messages, as payment networks use for shopping agents", "Simulated: agent sends an id"],
+  ["Customer consent", "OAuth 2.1, the MCP authorization spec; Green Button data-sharing today", "Simulated: scoped, expiring token"],
+  ["Knowledge + data", "Public rules as tools; usage behind usage:read", "Real rule engine, synthetic customers"],
+  ["Actions", "Draft-only writes, human confirmation in the utility's own channel", "Real: no submit tool exists"],
+];
+$("stack").innerHTML = STACK.map(([a, b, c]) => `<div class="layer"><b>${esc(a)}</b><span>${esc(b)}</span><em>${esc(c)}</em></div>`).join("");
+
+reset();
+}
+</script>
+</body>
+</html>
