@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wayfinder</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,500;6..72,600&family=Outfit:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE everyday: a calm helper for a homeowner facing a confusing project
+   IDEA a trail guide: markers along a route, and a field notebook of what's known so far
+   PICTURE the conversation itself, beside a trail of stages and a notebook that fills in
+   COLOUR white ground, ink, ultramarine for Wayfinder, amber for things from the utility, rose for stops
+   TYPE Newsreader for headings, Outfit for everything else
+   LAYOUT laptop: chat column + notebook rail on the right; phone: chat first, notebook folds under it */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d0e18);--ink:light-dark(#14110f,#ecebf3);--soft:light-dark(#5d6070,#a3a6b8);--line:light-dark(#e4e5ea,#262838);--panel:light-dark(#f6f7f9,#151726);--ultra:light-dark(#1d2bd8,#8d97ff);--ultra-bg:light-dark(#eef0ff,#1b1f45);--amber:light-dark(#fdf1d6,#33290f);--amber-ink:light-dark(#7a5300,#f0c96a);--rose:light-dark(#fbe3e6,#3a1820);--rose-ink:light-dark(#9b1c31,#f3a0ae);--green:light-dark(#dff3e4,#16301f);--green-ink:light-dark(#17602c,#8fdca3)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Outfit,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:Newsreader,Georgia,serif;font-weight:600;letter-spacing:-.02em;line-height:1.1;margin:0}
+.app{display:grid;grid-template-columns:minmax(0,1fr) 340px;height:100%;max-width:1240px;margin:0 auto}
+.main{display:flex;flex-direction:column;height:100%;border-right:1px solid var(--line)}
+header{padding:16px max(16px,3vw) 12px;border-bottom:1px solid var(--line)}
+header h1{font-size:30px}
+header p{margin:4px 0 0;color:var(--soft);font-size:14px}
+.note{margin-top:10px;background:var(--amber);color:var(--amber-ink);border-radius:8px;padding:8px 12px;font-size:13.5px}
+.chat{flex:1;overflow-y:auto;padding:18px max(16px,3vw);display:flex;flex-direction:column;gap:12px}
+.msg{max-width:min(620px,92%);padding:10px 14px;border-radius:14px;white-space:normal}
+.msg p{margin:0 0 8px}.msg p:last-child{margin:0}
+.msg ul{margin:4px 0 8px;padding-left:20px}
+.me{align-self:flex-end;background:var(--ultra);color:#fff;border-radius:14px 14px 4px 14px}
+.bot{align-self:flex-start;background:var(--panel);border-radius:14px 14px 14px 4px}
+.bot.thinking{color:var(--soft);font-style:italic}
+.toolline{align-self:flex-start;font-size:12.5px;color:var(--soft);padding-left:4px}
+.card{align-self:flex-start;max-width:min(560px,96%);border:2px solid var(--ultra);border-radius:12px;padding:14px;background:var(--bg)}
+.card.util{border-color:var(--amber-ink)}
+.card.esc{border-color:var(--rose-ink)}
+.card h3{font-size:18px;margin-bottom:6px}
+.card ul{margin:6px 0 10px;padding-left:20px;font-size:14.5px}
+.card .small{font-size:13px;color:var(--soft)}
+.badge{display:inline-block;font-size:12px;font-weight:600;border-radius:999px;padding:1px 8px;background:var(--amber);color:var(--amber-ink)}
+.chips{display:flex;flex-wrap:wrap;gap:8px;padding:0 max(16px,3vw) 10px}
+.chip{border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:999px;padding:8px 14px;font:500 14px Outfit,sans-serif;cursor:pointer;min-height:40px}
+.chip:hover{border-color:var(--ultra);color:var(--ultra)}
+form.composer{display:flex;gap:8px;padding:12px max(16px,3vw) 16px;border-top:1px solid var(--line)}
+textarea{flex:1;resize:none;font:16px/1.4 Outfit,sans-serif;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--ink);min-height:46px;max-height:140px}
+textarea:focus{outline:2px solid var(--ultra);outline-offset:1px}
+.btn{border:1px solid var(--ultra);background:var(--ultra);color:#fff;font:600 15px Outfit,sans-serif;padding:10px 18px;border-radius:999px;cursor:pointer;min-height:44px}
+.btn.ghost{background:transparent;color:var(--ultra)}
+.btn.warn{background:transparent;color:var(--rose-ink);border-color:var(--rose-ink)}
+.btn:disabled{opacity:.45;cursor:default}
+button:focus-visible{outline:3px solid var(--ultra);outline-offset:2px}
+aside{overflow-y:auto;padding:16px 18px;background:var(--panel);display:flex;flex-direction:column;gap:18px}
+aside h2{font-size:20px;margin-bottom:8px}
+.trail{list-style:none;margin:0;padding:0;position:relative}
+.trail li{position:relative;padding:3px 0 9px 26px;font-size:14px;color:var(--soft)}
+.trail li::before{content:"";position:absolute;left:6px;top:7px;width:10px;height:10px;border-radius:50%;border:2px solid var(--line);background:var(--bg)}
+.trail li::after{content:"";position:absolute;left:11px;top:19px;bottom:-3px;width:2px;background:var(--line)}
+.trail li:last-child::after{display:none}
+.trail li.done{color:var(--ink)}.trail li.done::before{background:var(--ultra);border-color:var(--ultra)}
+.trail li.now{color:var(--ultra);font-weight:600}.trail li.now::before{border-color:var(--ultra);box-shadow:0 0 0 4px var(--ultra-bg)}
+.term{font-size:13.5px;border-radius:8px;padding:8px 10px;background:var(--rose);color:var(--rose-ink)}
+.term.esc{background:var(--amber);color:var(--amber-ink)}
+.facts{display:grid;gap:6px;font-size:14px}
+.fact{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:baseline;border-bottom:1px solid var(--line);padding-bottom:5px}
+.fact b{font-weight:500}
+.prov{font-size:11.5px;border-radius:999px;padding:1px 7px;white-space:nowrap}
+.p-stated{background:var(--ultra-bg);color:var(--ultra)}.p-inferred{background:var(--line);color:var(--soft)}.p-tool{background:var(--amber);color:var(--amber-ink)}
+.empty{font-size:13.5px;color:var(--soft)}
+.tools{font-size:13px;color:var(--soft);display:grid;gap:3px}
+.feedback{display:grid;gap:8px}
+.stars{display:flex;gap:6px}
+.stars button{width:40px;height:40px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:600 15px Outfit,sans-serif;cursor:pointer}
+.stars button[aria-pressed=true]{background:var(--ultra);color:#fff;border-color:var(--ultra)}
+.feedback textarea{min-height:70px}
+.status{font-size:13px;color:var(--soft)}
+@media(max-width:900px){.app{grid-template-columns:minmax(0,1fr);height:auto}.main{height:100svh;border-right:0}aside{border-top:1px solid var(--line)}}
+@media(prefers-reduced-motion:no-preference){.msg,.card{animation:in .25s ease}}
+@keyframes in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+</style>
+</head>
+<body>
+<div class="app">
+  <section class="main" aria-label="Conversation">
+    <header>
+      <h1>Wayfinder</h1>
+      <p>A personal agent for home energy projects: an EV, a dead furnace, a new house, high bills.</p>
+      <div class="note"><b>Test version.</b> Your conversation is saved so it can be improved. Please don't share your street address, account numbers or anything private. Utility data here is simulated.</div>
+    </header>
+    <div class="chat" id="chat" aria-live="polite"></div>
+    <div class="chips" id="chips"></div>
+    <form class="composer" id="composer">
+      <label for="input" style="position:absolute;left:-9999px">Message Wayfinder</label>
+      <textarea id="input" rows="1" placeholder="Tell Wayfinder what's going on…" disabled></textarea>
+      <button class="btn" id="send" type="submit" disabled>Send</button>
+    </form>
+  </section>
+  <aside aria-label="What Wayfinder knows">
+    <div>
+      <h2>Where you are</h2>
+      <ol class="trail" id="trail"></ol>
+      <div id="term"></div>
+    </div>
+    <div>
+      <h2>What Wayfinder knows</h2>
+      <div class="facts" id="facts"><p class="empty">Nothing yet. Everything it learns shows here, with where it came from.</p></div>
+    </div>
+    <div>
+      <h2>Tools used</h2>
+      <div class="tools" id="tools"><span class="empty">None yet.</span></div>
+    </div>
+    <div class="feedback">
+      <h2>How did it do?</h2>
+      <div class="stars" id="stars" role="group" aria-label="Rating from 1 to 5"></div>
+      <label for="fb" class="status">What felt wrong, confusing or missing?</label>
+      <textarea id="fb" placeholder="Anything helps"></textarea>
+      <button class="btn ghost" id="sendfb" type="button">Save feedback</button>
+      <span class="status" id="fbstatus"></span>
+      <button class="btn warn" id="restart" type="button">Start over</button>
+    </div>
+  </aside>
+</div>
+
+<script>
+{
+/*__BUNDLE__*/
+
+const STAGE_LABELS = { CURIOUS: "Exploring", SCOPING: "What you want to do", FEASIBILITY: "Can your home handle it?", ECONOMICS: "What it costs and what helps", SEQUENCING: "What order", READY_TO_ACT: "Ready to act" };
+const LABELS = { trigger: "What brought you here", urgency: "Urgency", stated_goal: "Goal", zip: "ZIP", year_built: "Year built", sqft: "Square feet", home_type: "Home type", owns_home: "Owns home", panel_amperage: "Panel (amps)", panel_age_years: "Panel age", has_240v_garage: "240 V in garage", heating_fuel: "Heating", has_central_ac: "Central AC", water_heater_fuel: "Water heater", cooking_fuel: "Cooking", dryer_fuel: "Dryer", has_solar: "Solar", parking_type: "Parking", intended_measures: "Wants to do", measure_priority: "Their order", income_bracket: "Income range", budget_ceiling: "Budget", financing_appetite: "Paying with", safety_flags: "Safety flags" };
+const STARTERS = ["I just bought an EV", "My furnace died", "We just bought a house", "Our bills are too high", "Just curious about heat pumps"];
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const nice = (v) => Array.isArray(v) ? v.map(nice).join(", ") : typeof v === "boolean" ? (v ? "yes" : "no") : String(v).replace(/_/g, " ");
+function md(text) {
+  const lines = esc(text).split("\n");
+  let out = "", inList = false;
+  for (const raw of lines) {
+    const l = raw.replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
+    if (/^\s*[-•]\s+/.test(l)) { if (!inList) { out += "<ul>"; inList = true; } out += `<li>${l.replace(/^\s*[-•]\s+/, "")}</li>`; continue; }
+    if (inList) { out += "</ul>"; inList = false; }
+    if (l.trim()) out += `<p>${l}</p>`;
+  }
+  return out + (inList ? "</ul>" : "");
+}
+
+let agent, history, sample = null, db = null, uid = null, run, busy = false, rating = 0, saveTimer = null;
+
+function scrollDown() { const c = $("chat"); c.scrollTop = c.scrollHeight; }
+function addMsg(cls, html) { const d = document.createElement("div"); d.className = "msg " + cls; d.innerHTML = html; $("chat").appendChild(d); scrollDown(); return d; }
+function addEl(html) { const w = document.createElement("div"); w.innerHTML = html; const el = w.firstElementChild; $("chat").appendChild(el); scrollDown(); return el; }
+
+function renderSide() {
+  const st = __rules.stageOf(agent.state);
+  const idx = __rules.STAGES.indexOf(st.stage);
+  $("trail").innerHTML = __rules.STAGES.map((s, i) => `<li class="${idx === -1 ? "" : i < idx ? "done" : i === idx ? "now" : ""}">${esc(STAGE_LABELS[s])}</li>`).join("");
+  $("term").innerHTML = st.stage === "BLOCKED" ? `<div class="term"><b>Stopped:</b> ${esc(st.reason || "")}</div>` : st.stage === "ESCALATED" ? `<div class="term esc"><b>Handed to a person:</b> ${esc(st.reason || "")}</div>` : "";
+  const f = agent.state.fields, keys = Object.keys(f);
+  $("facts").innerHTML = keys.length ? keys.map((k) => {
+    const p = f[k].provenance, cls = p === "stated_by_homeowner" ? "p-stated" : p === "retrieved_from_tool" ? "p-tool" : "p-inferred";
+    const lbl = p === "stated_by_homeowner" ? "you said" : p === "retrieved_from_tool" ? "from a tool" : "guessed";
+    return `<div class="fact"><span>${esc(LABELS[k] || k)}: <b>${esc(nice(f[k].value))}</b>${f[k].previous !== undefined ? ` <span class="status">(was ${esc(nice(f[k].previous))})</span>` : ""}</span><span class="prov ${cls}">${lbl}</span></div>`;
+  }).join("") : `<p class="empty">Nothing yet. Everything it learns shows here, with where it came from.</p>`;
+  const t = agent.state.tool.actions_taken;
+  $("tools").innerHTML = t.length ? t.slice(-8).map((a) => `<span>${a.ok ? "✓" : "✗"} ${esc(a.name)}${a.summary ? ` · ${esc(a.summary)}` : ""}</span>`).join("") : `<span class="empty">None yet.</span>`;
+}
+
+const ui = {
+  onTool(name, input, ok) {
+    if (name !== "update_state") addEl(`<div class="toolline">${ok ? "Used" : "Tried"} ${esc(name.replace(/_/g, " "))}${ok ? "" : " (failed)"}</div>`);
+    run.tools.push({ name, input, ok, t: Date.now() });
+  },
+  onState() { renderSide(); queueSave(); },
+  askConsent({ reason, scopes }) {
+    return new Promise((resolve) => {
+      const el = addEl(`<div class="card util"><span class="badge">Example Utility · simulated</span><h3>Wayfinder wants to act for you</h3><p class="small">${esc(reason)}</p><ul>${scopes.map((s) => `<li>${esc(s)}</li>`).join("")}</ul><p class="small">It can't submit, sign or change anything on its own. You confirm every change here, in the utility's app.</p><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-a="yes">Allow</button><button class="btn ghost" data-a="no">Don't allow</button></div></div>`);
+      el.addEventListener("click", (e) => {
+        const b = e.target.closest("button"); if (!b) return;
+        const yes = b.dataset.a === "yes";
+        el.querySelectorAll("button").forEach((x) => (x.disabled = true));
+        el.insertAdjacentHTML("beforeend", `<p class="small" style="margin:8px 0 0">${yes ? "Allowed. Access expires in 1 hour." : "Not allowed."}</p>`);
+        run.events.push({ type: "consent", approved: yes, t: Date.now() });
+        resolve(yes);
+      });
+    });
+  },
+  onDraft(d) {
+    const el = addEl(`<div class="card util"><span class="badge">Example Utility · simulated</span><h3>Draft ready: ${esc(d.application)}</h3><ul>${Object.entries(d.prefilled).map(([k, v]) => `<li>${esc(k.replace(/_/g, " "))}: ${esc(nice(v))}</li>`).join("")}</ul>${d.verified_by_utility.length ? `<p class="small">Already verified by the utility: ${esc(d.verified_by_utility.map((x) => x.proof.replace(/_/g, " ")).join(", "))}</p>` : ""}<button class="btn">Review and confirm in the utility app</button></div>`);
+    el.querySelector("button").addEventListener("click", (e) => { e.target.disabled = true; e.target.textContent = "Confirmed by you (simulated)"; run.events.push({ type: "draft_confirmed", t: Date.now() }); queueSave(); });
+  },
+  onEscalate({ reason, summary, state }) {
+    addEl(`<div class="card esc"><h3>Handing you to a person</h3><p class="small">${esc(reason)}</p><p style="margin:6px 0">${esc(summary)}</p><p class="small">They'd start with everything above (${Object.keys(state).length} facts, each marked with where it came from), so you don't repeat yourself. In this test, the session ends here. Please leave feedback on the right.</p></div>`);
+    run.events.push({ type: "escalated", reason, t: Date.now() });
+  },
+};
+
+function newRun() {
+  agent = __agent.createAgent(ui);
+  history = [];
+  run = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), started: new Date().toISOString(), transcript: [], tools: [], events: [], stages: [], feedback: null };
+  $("chat").innerHTML = "";
+  addMsg("bot", md("Hi, I'm Wayfinder. Tell me what's going on with your home or your energy plans, and I'll help you figure out the next step.\n\nYou can type in your own words, or pick one below."));
+  $("chips").innerHTML = STARTERS.map((s) => `<button class="chip" type="button">${esc(s)}</button>`).join("");
+  rating = 0; drawStars(); $("fb").value = ""; $("fbstatus").textContent = "";
+  renderSide();
+}
+
+function queueSave() {
+  if (!db || !uid) return;
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(save, 800);
+}
+let saving = Promise.resolve(true), saveOk = null;
+function save() {
+  saving = saving.then(async () => {
+    try {
+      run.final_state = agent.state.fields;
+      run.final_stage = __rules.stageOf(agent.state).stage;
+      const ref = db.doc("runs/" + uid);
+      const snap = await ref.get();
+      const d = typeof snap?.data === "function" ? snap.data() : (snap?.data ?? snap);
+      const runs = (Array.isArray(d?.runs) ? d.runs : []).filter((r) => r.id !== run.id);
+      runs.push(JSON.parse(JSON.stringify(run)));
+      await ref.set({ runs: runs.slice(-15), updated: new Date().toISOString() });
+      saveOk = true;
+    } catch (e) {
+      console.warn("save failed", e);
+      if (saveOk !== false) $("fbstatus").textContent = "This session isn't being saved. Ask Maggie for Contributor access to this page.";
+      saveOk = false;
+    }
+    return saveOk;
+  });
+  return saving;
+}
+
+async function send(text) {
+  if (busy || !text.trim()) return;
+  if (!sample) { addMsg("bot", md("The agent only runs when this page is open on claude.ai and you're signed in.")); return; }
+  const st = __rules.stageOf(agent.state).stage;
+  if (st === "ESCALATED") { addMsg("bot", md("This session was handed to a person. Press **Start over** to try another scenario.")); return; }
+  busy = true; $("send").disabled = true; $("chips").innerHTML = "";
+  addMsg("me", md(text));
+  history.push({ role: "user", content: text });
+  run.transcript.push({ role: "user", text, t: Date.now() });
+  const bubble = addMsg("bot thinking", "Thinking…");
+  const messages = [{ role: "user", content: agent.instructions() + "\n\nReply with: Understood." }, { role: "assistant", content: "Understood." }, ...history.slice(0, -1), { role: "user", content: text + "\n\n[Current context, computed by code]" + agent.context() }];
+  try {
+    const res = await sample(messages, {
+      tools: agent.tools,
+      modelTier: "default",
+      cache: false,
+      onText: ({ text: t }) => { if (t && t !== "Thinking...") { bubble.classList.remove("thinking"); bubble.innerHTML = md(t); scrollDown(); } },
+    });
+    const reply = (res.text || "").trim() || "(No reply.)";
+    bubble.classList.remove("thinking"); bubble.innerHTML = md(reply);
+    history.push({ role: "assistant", content: reply });
+    run.transcript.push({ role: "assistant", text: reply.slice(0, 4000), t: Date.now() });
+  } catch (e) {
+    bubble.classList.remove("thinking");
+    const msg = e?.code === "rate_limited" ? "I'm being rate-limited. Wait a minute and try again." : e?.code === "not_granted" ? "Claude access wasn't granted for this page. Reload and allow it to use the agent." : "Something went wrong. Try sending that again.";
+    bubble.innerHTML = md(msg);
+    history.pop();
+    run.events.push({ type: "error", code: e?.code || "unknown", t: Date.now() });
+  }
+  run.stages.push(__rules.stageOf(agent.state).stage);
+  renderSide(); queueSave();
+  busy = false; $("send").disabled = false; $("input").focus();
+}
+
+function drawStars() { $("stars").innerHTML = [1, 2, 3, 4, 5].map((n) => `<button type="button" aria-pressed="${n === rating}" data-n="${n}">${n}</button>`).join(""); }
+$("stars").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; rating = +b.dataset.n; drawStars(); });
+$("sendfb").addEventListener("click", () => {
+  run.feedback = { rating, text: $("fb").value.slice(0, 2000), t: Date.now() };
+  if (!db || !uid) { $("fbstatus").textContent = "Couldn't save here. Open the page on claude.ai while signed in."; return; }
+  clearTimeout(saveTimer);
+  $("fbstatus").textContent = "Saving…";
+  save().then((good) => { $("fbstatus").textContent = good ? "Saved. Thank you!" : "Couldn't save. Ask Maggie for Contributor access to this page."; });
+});
+$("restart").addEventListener("click", () => { if (!busy) newRun(); });
+$("chips").addEventListener("click", (e) => { const b = e.target.closest(".chip"); if (b) send(b.textContent); });
+$("composer").addEventListener("submit", (e) => { e.preventDefault(); const t = $("input").value; $("input").value = ""; send(t); });
+$("input").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("composer").requestSubmit(); } });
+$("input").addEventListener("input", (e) => { e.target.style.height = "auto"; e.target.style.height = Math.min(140, e.target.scrollHeight) + "px"; });
+
+newRun();
+(async () => {
+  try {
+    sample = await window.claude?.use?.("sample") ?? null;
+    db = await window.claude?.use?.("db") ?? null;
+    const user = await window.claude?.use?.("user") ?? null;
+    uid = user ? await user.id() : null;
+  } catch (e) { console.warn(e); }
+  if (sample) { $("input").disabled = false; $("send").disabled = false; }
+  else addMsg("bot", md("To talk with Wayfinder, open this page on **claude.ai** and sign in. It runs on your own Claude account."));
+})();
+}
+</script>
+</body>
+</html>

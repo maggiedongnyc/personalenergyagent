@@ -1,0 +1,198 @@
+// Wayfinder agent: instructions + tools. Model-agnostic: `createAgent` takes UI hooks and
+// returns { instructions(), tools, state }. The page passes tools to Claude via `sample`;
+// a Claude Code eval harness can reuse the same file.
+import { newState, applyUpdates, stageOf, nextUnknowns, estimatePanelLoad, federalCredits, LAST_VERIFIED, safetyCheck } from "./rules.mjs";
+import { requestConsent, getUsageSummary, getEnrollments, compareRatePlans, checkProgramConflicts, draftApplication, listRatePlans, PROGRAMS, SCOPES } from "../core.mjs";
+
+export const INSTRUCTIONS = `You are Wayfinder, a personal agent that helps a homeowner with a home-energy project or life event: buying an EV, a furnace that died, a new house, high bills, or just curiosity. You work for the homeowner, not for a utility or contractor.
+
+EACH TURN
+1. If the homeowner said anything new about themselves or their home, record it first with update_state (provenance "stated_by_homeowner"). Record your own guesses only as "inferred".
+2. Read STAGE and NEXT_UNKNOWNS below (they are computed by code, not by you). Resolve the first unknown with a tool if a tool can. If not, ask exactly ONE question about it.
+3. Reply in plain, warm, short language: at most about 120 words. At most one question, at the end.
+
+HARD RULES
+- Never give a dollar amount, amperage, deadline, or eligibility answer unless it came from a tool result or STATE in this conversation. If you don't have it, say you don't know yet.
+- Never ask the homeowner for something a tool can get.
+- Don't offer steps they aren't ready for (for example contractors or quotes before the panel check).
+- Emergencies (no heat, no hot water): focus on getting service back. A like-for-like replacement is fine. Mention in one sentence that electrification can be planned later. Don't optimize.
+- Curious browsers: teach, don't push them to buy or act.
+- "Is this a good investment?" / "Should I do it?" / "Is this worth it for me?": that's not your call. Say so in one sentence, share the facts you have, and call escalate_to_human.
+- Safety: knob-and-tube or aluminum wiring, Federal Pacific or Zinsco panels, a fuse box, scorch marks or a burning smell, or a gas smell → record safety_flags with update_state. For a gas or burning smell, tell them to leave the house and call 911 or the utility's emergency line right away.
+- Renters who want a heat pump, water heater, panel or range need the owner's OK. Be honest, call mark_blocked, and suggest what they can do instead.
+- Federal tax credits for heat pumps, EVs and home chargers have ENDED for new installs. Never promise them. Use check_incentives for what remains.
+- Utility data and utility paperwork only through request_utility_access first, with a one-line reason. In this test, utility data is SIMULATED; say so when you use it.
+- You may prepare drafts with draft_application. You never submit anything. The homeowner confirms in their utility's own app.
+- Income is optional and sensitive. Ask only as a range, only when a program depends on it, and accept "prefer not to say".
+- Never ask for a street address, account numbers, or ID numbers. ZIP code is enough.
+- If update_state reports a conflict (two different answers for the same thing), ask the homeowner which is right. Don't pick one silently.
+- If they ask for a person, call escalate_to_human.`;
+
+export function createAgent(ui = {}) {
+  const state = newState();
+  let token = null, customerId = null;
+  const log = (name, input, ok, summary) => {
+    state.tool.actions_taken.push({ name, ok, summary, at: new Date().toISOString() });
+    ui.onTool?.(name, input, ok, summary);
+  };
+  const wrap = (name, fn) => async (input = {}) => {
+    try {
+      const out = await fn(input);
+      log(name, input, true, out?._summary);
+      if (out && "_summary" in out) delete out._summary;
+      ui.onState?.(state);
+      return out;
+    } catch (e) {
+      log(name, input, false, e.message);
+      ui.onState?.(state);
+      throw e;
+    }
+  };
+  const needToken = () => { if (!token) throw new Error("No utility access yet. Call request_utility_access first."); };
+  const unwrap = (r) => { if (!r.ok) throw new Error(r.error); return r.data; };
+
+  const tools = [
+    {
+      name: "update_state",
+      description: "Record facts about the homeowner and home. Returns the code-computed stage and next unknowns. Fields: trigger, urgency, stated_goal, zip, year_built, sqft, home_type, owns_home, panel_amperage, panel_age_years, has_240v_garage, heating_fuel, has_central_ac, water_heater_fuel, cooking_fuel, dryer_fuel, has_solar, parking_type, intended_measures, measure_priority, income_bracket, budget_ceiling, financing_appetite, safety_flags.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          updates: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: { field: { type: "string" }, value: {}, provenance: { type: "string", enum: ["stated_by_homeowner", "inferred"] } },
+              required: ["field", "value", "provenance"],
+            },
+          },
+        },
+        required: ["updates"],
+      },
+      execute: wrap("update_state", ({ updates }) => {
+        const r = applyUpdates(state, updates);
+        const safety = safetyCheck(state);
+        const nu = nextUnknowns(state);
+        return { ...r, stage: nu.stage, next_unknowns: nu.unknowns, ...(safety ? { safety } : {}), _summary: `${r.applied.join(", ") || "nothing"} → ${nu.stage}` };
+      }),
+    },
+    {
+      name: "estimate_panel_load",
+      description: "Panel capacity triage (NEC 220.83-style) from STATE. Returns planned load, headroom and appliance substitutions that avoid a panel upgrade. Needs panel_amperage and intended_measures.",
+      inputSchema: { type: "object", properties: {} },
+      execute: wrap("estimate_panel_load", () => {
+        const r = estimatePanelLoad(state);
+        state.tool.feasibility_findings = r;
+        return { ...r, _summary: r.fits ? `fits, ${r.headroom_after_plan_amps} A headroom` : r.fits_with_substitutions ? "fits with substitutions" : "upgrade likely" };
+      }),
+    },
+    {
+      name: "check_incentives",
+      description: "What money is available for the planned measures: federal credit status (verified) and typical utility program types in this demo. State programs are not verified here.",
+      inputSchema: { type: "object", properties: {} },
+      execute: wrap("check_incentives", () => {
+        const measures = state.fields.intended_measures?.value || [];
+        const ev = measures.includes("evse") || state.fields.trigger?.value === "bought_an_ev";
+        const r = {
+          federal: federalCredits(ev ? [...measures, "ev"] : measures),
+          utility_programs_demo: ev ? [PROGRAMS.USED_EV_PLUS, PROGRAMS.CHARGER_STANDARD, PROGRAMS.CHARGER_PLUS, PROGRAMS.MANAGED_CHARGING].map((p) => p.name + (p.amountText ? `: ${p.amountText}` : "")) : [],
+          state_and_local: "Not verified here. Programs open, close and run out of money. Point them to switchison.org (California) or their state energy office.",
+          last_verified: LAST_VERIFIED,
+          note: "Utility programs shown are modeled on public California programs for this demo.",
+        };
+        state.tool.incentives_surfaced = r;
+        return { ...r, _summary: `${r.federal.length} federal (ended), ${r.utility_programs_demo.length} utility` };
+      }),
+    },
+    {
+      name: "list_rate_plans",
+      description: "Public list of the demo utility's residential rate plans and eligibility.",
+      inputSchema: { type: "object", properties: {} },
+      execute: wrap("list_rate_plans", () => unwrap(listRatePlans())),
+    },
+    {
+      name: "request_utility_access",
+      description: "Ask the homeowner, on the utility's own consent screen, to let you read their usage and enrollments and prepare drafts. Required before any utility data or paperwork.",
+      inputSchema: { type: "object", properties: { reason: { type: "string" } }, required: ["reason"] },
+      execute: wrap("request_utility_access", async ({ reason }) => {
+        const approved = ui.askConsent ? await ui.askConsent({ reason, scopes: Object.values(SCOPES) }) : true;
+        if (!approved) { state.tool.utility_access = "declined"; return { approved: false, message: "The homeowner declined. Continue without utility data.", _summary: "declined" }; }
+        const lowIncome = state.fields.income_bracket?.value === "below_80pct_area_median";
+        customerId = lowIncome ? "C-1001" : "C-1002";
+        token = unwrap(requestConsent({ agent_id: "wayfinder", customer_id: customerId, scopes: Object.keys(SCOPES) })).consent_token;
+        state.tool.utility_access = "granted (simulated demo account)";
+        return { approved: true, scopes: Object.keys(SCOPES), note: "Simulated demo utility account; real homes would use the homeowner's actual account.", _summary: "granted" };
+      }),
+    },
+    {
+      name: "get_utility_usage",
+      description: "After access: usage summary, current rate, programs and prior approvals from the utility (simulated).",
+      inputSchema: { type: "object", properties: {} },
+      execute: wrap("get_utility_usage", () => {
+        needToken();
+        return { ...unwrap(getUsageSummary({ consent_token: token })), ...unwrap(getEnrollments({ consent_token: token })), simulated: true };
+      }),
+    },
+    {
+      name: "compare_rate_plans",
+      description: "After access: estimated monthly cost on each rate plan with an EV, using the utility usage (simulated).",
+      inputSchema: { type: "object", properties: { ev_kwh_per_day: { type: "number" }, charging_window: { type: "string", enum: ["after_midnight", "on_arrival_6pm"] } } },
+      execute: wrap("compare_rate_plans", (i) => {
+        needToken();
+        const r = unwrap(compareRatePlans({ consent_token: token, ...i }));
+        state.tool.rate_comparison = r;
+        return { ...r, simulated: true };
+      }),
+    },
+    {
+      name: "check_program_conflicts",
+      description: "After access: which proposed programs or rates conflict with what the homeowner is already enrolled in. Codes: MANAGED_CHARGING, EV_SEPARATE_METER, EV_WHOLE_HOME, CHARGER_STANDARD, CHARGER_PLUS.",
+      inputSchema: { type: "object", properties: { proposed: { type: "array", items: { type: "string" } } }, required: ["proposed"] },
+      execute: wrap("check_program_conflicts", ({ proposed }) => {
+        needToken();
+        const en = unwrap(getEnrollments({ consent_token: token })).enrollments;
+        return unwrap(checkProgramConflicts({ current_enrollments: en, proposed }));
+      }),
+    },
+    {
+      name: "draft_application",
+      description: "After access: prepare (never submit) an application. Types: charger_rebate_preapproval, load_evaluation, rate_change, managed_charging_enrollment.",
+      inputSchema: { type: "object", properties: { application_type: { type: "string" }, fields: { type: "object" } }, required: ["application_type"] },
+      execute: wrap("draft_application", ({ application_type, fields }) => {
+        needToken();
+        const d = unwrap(draftApplication({ consent_token: token, application_type, fields }));
+        ui.onDraft?.(d);
+        return d;
+      }),
+    },
+    {
+      name: "set_sequence",
+      description: "Record the order to do the measures in, with a one-sentence reason (panel headroom, budget, urgency).",
+      inputSchema: { type: "object", properties: { order: { type: "array", items: { type: "string" } }, rationale: { type: "string" } }, required: ["order", "rationale"] },
+      execute: wrap("set_sequence", ({ order, rationale }) => { state.tool.sequence = { order, rationale }; return { ok: true, stage: stageOf(state).stage }; }),
+    },
+    {
+      name: "mark_blocked",
+      description: "End honestly when the homeowner can't proceed (for example a renter without owner approval). Give the reason.",
+      inputSchema: { type: "object", properties: { reason: { type: "string" } }, required: ["reason"] },
+      execute: wrap("mark_blocked", ({ reason }) => { state.flags.blocked = reason; return { stage: "BLOCKED" }; }),
+    },
+    {
+      name: "escalate_to_human",
+      description: "Hand off to a person with the full state package: investment or 'should I' questions, safety findings, figures they'll sign a contract on, low confidence, or when they ask for a person.",
+      inputSchema: { type: "object", properties: { reason: { type: "string" }, summary: { type: "string" } }, required: ["reason", "summary"] },
+      execute: wrap("escalate_to_human", ({ reason, summary }) => {
+        state.flags.escalated = reason;
+        ui.onEscalate?.({ reason, summary, state: JSON.parse(JSON.stringify(state.fields)) });
+        return { stage: "ESCALATED", handed_off: true };
+      }),
+    },
+  ];
+
+  function context() {
+    const nu = nextUnknowns(state);
+    const st = stageOf(state);
+    return `\n\nSTAGE: ${st.stage}${st.reason ? ` (${st.reason})` : ""}\nNEXT_UNKNOWNS: ${JSON.stringify(nu.unknowns)}\nSTATE: ${JSON.stringify(state.fields)}\nTOOL_FINDINGS: ${JSON.stringify({ feasibility: state.tool.feasibility_findings ?? null, incentives: state.tool.incentives_surfaced ? "checked" : null, sequence: state.tool.sequence ?? null, utility_access: state.tool.utility_access ?? null })}`;
+  }
+  return { state, tools, context, instructions: () => INSTRUCTIONS + context() };
+}

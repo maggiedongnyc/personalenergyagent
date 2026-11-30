@@ -1,0 +1,257 @@
+// Wayfinder — deterministic rules (v4 plan: "stage detection is code, not prompt").
+// State with provenance, stage detection, next-unknown ranking, panel load estimate with
+// substitutions, federal credit status, and safety triggers. No LLM in this file.
+
+export const STAGES = ["CURIOUS", "SCOPING", "FEASIBILITY", "ECONOMICS", "SEQUENCING", "READY_TO_ACT"];
+export const TERMINAL = ["BLOCKED", "ESCALATED"];
+
+// ---------------------------------------------------------------- state schema
+const E = (...v) => ({ type: "enum", values: v });
+export const FIELDS = {
+  trigger: E("bought_an_ev", "furnace_died", "just_bought_house", "bills_too_high", "curious"),
+  urgency: E("emergency", "weeks", "months", "someday"),
+  stated_goal: { type: "string" },
+  zip: { type: "string" },
+  year_built: { type: "number" },
+  sqft: { type: "number" },
+  home_type: E("single_family", "condo", "townhome", "rental"),
+  owns_home: { type: "boolean" },
+  panel_amperage: { type: "number" },
+  panel_age_years: { type: "number" },
+  has_240v_garage: { type: "boolean" },
+  heating_fuel: E("gas", "electric_resistance", "heat_pump", "propane", "none", "unknown"),
+  has_central_ac: { type: "boolean" },
+  water_heater_fuel: E("gas", "electric_resistance", "heat_pump", "unknown"),
+  cooking_fuel: E("gas", "electric", "induction", "unknown"),
+  dryer_fuel: E("gas", "electric", "heat_pump", "none", "unknown"),
+  has_solar: { type: "boolean" },
+  parking_type: E("garage", "driveway", "street", "shared_lot"),
+  intended_measures: { type: "list", values: ["heat_pump", "hpwh", "evse", "induction", "heat_pump_dryer", "panel", "replace_like_for_like"] },
+  measure_priority: { type: "list" },
+  income_bracket: E("below_80pct_area_median", "80_to_150pct", "above_150pct", "prefer_not_to_say"),
+  budget_ceiling: { type: "number" },
+  financing_appetite: E("cash", "loan", "on_bill", "unknown"),
+  safety_flags: { type: "list", values: ["knob_and_tube", "aluminum_branch_wiring", "recalled_panel", "fuse_box", "gas_smell", "scorch_or_burning_smell"] },
+};
+const TOOL_FIELDS = ["feasibility_findings", "incentives_surfaced", "rate_comparison", "sequence", "blockers", "actions_taken", "utility_access"];
+
+export function newState() {
+  return { fields: {}, tool: { actions_taken: [] }, flags: { blocked: null, escalated: null }, history: [] };
+}
+
+function coerce(field, value) {
+  const spec = FIELDS[field];
+  if (!spec) throw new Error(`Unknown field "${field}". Allowed: ${Object.keys(FIELDS).join(", ")}`);
+  if (spec.type === "number") {
+    const n = typeof value === "number" ? value : parseFloat(String(value).replace(/[^0-9.]/g, ""));
+    if (!isFinite(n)) throw new Error(`${field} must be a number`);
+    return n;
+  }
+  if (spec.type === "boolean") {
+    if (typeof value === "boolean") return value;
+    if (/^(true|yes)$/i.test(String(value))) return true;
+    if (/^(false|no)$/i.test(String(value))) return false;
+    throw new Error(`${field} must be true or false`);
+  }
+  if (spec.type === "enum") {
+    if (!spec.values.includes(value)) throw new Error(`${field} must be one of: ${spec.values.join(", ")}`);
+    return value;
+  }
+  if (spec.type === "list") {
+    const arr = Array.isArray(value) ? value : [value];
+    if (spec.values) {
+      const bad = arr.filter((v) => !spec.values.includes(v));
+      if (bad.length) throw new Error(`${field} accepts: ${spec.values.join(", ")}`);
+    }
+    return [...new Set(arr)];
+  }
+  return String(value).slice(0, 300);
+}
+
+// Apply updates; never silently overwrite a different earlier value (persona #9).
+export function applyUpdates(state, updates, now = new Date().toISOString()) {
+  const applied = [], conflicts = [], errors = [];
+  for (const u of updates || []) {
+    try {
+      const value = coerce(u.field, u.value);
+      const prov = ["stated_by_homeowner", "retrieved_from_tool", "inferred"].includes(u.provenance) ? u.provenance : "inferred";
+      const prev = state.fields[u.field];
+      const changed = prev && JSON.stringify(prev.value) !== JSON.stringify(value);
+      if (changed) conflicts.push({ field: u.field, was: prev.value, was_provenance: prev.provenance, now: value });
+      if (prev && changed && prev.provenance === "stated_by_homeowner" && prov === "inferred") {
+        errors.push(`${u.field}: kept the homeowner's stated value; an inference can't overwrite it`);
+        continue;
+      }
+      state.fields[u.field] = { value, provenance: prov, at: now, ...(u.source_url ? { source_url: u.source_url } : {}), ...(changed ? { previous: prev.value } : {}) };
+      applied.push(u.field);
+    } catch (e) {
+      errors.push(e.message);
+    }
+  }
+  return { applied, conflicts, errors };
+}
+
+const v = (s, f) => s.fields[f]?.value;
+const has = (s, f) => s.fields[f] !== undefined && s.fields[f].value !== "unknown";
+
+// ---------------------------------------------------------------- safety
+export function safetyCheck(state) {
+  const flags = v(state, "safety_flags") || [];
+  if (flags.includes("gas_smell") || flags.includes("scorch_or_burning_smell"))
+    return { level: "emergency", message: "Possible gas leak or electrical burning. Leave the house now and call 911 or your utility's emergency line from outside. Don't flip switches." };
+  const serious = flags.filter((f) => ["knob_and_tube", "aluminum_branch_wiring", "recalled_panel", "fuse_box"].includes(f));
+  if (serious.length) return { level: "escalate", message: `Safety finding: ${serious.join(", ")}. A licensed electrician should inspect before any new load is planned.` };
+  return null;
+}
+
+// ---------------------------------------------------------------- stages (deterministic)
+const STRUCTURAL = ["heat_pump", "hpwh", "panel", "induction"];
+export function stageOf(state) {
+  const safety = safetyCheck(state);
+  if (state.flags.escalated || safety) return { stage: "ESCALATED", reason: state.flags.escalated || safety.message };
+  const measures = v(state, "intended_measures") || [];
+  if (v(state, "owns_home") === false && measures.some((m) => STRUCTURAL.includes(m)))
+    return { stage: "BLOCKED", reason: "Renters usually need the owner's permission for heat pumps, water heaters, panels or ranges." };
+  if (state.flags.blocked) return { stage: "BLOCKED", reason: state.flags.blocked };
+
+  const trig = v(state, "trigger");
+  if (!trig || (trig === "curious" && !measures.length)) return { stage: "CURIOUS" };
+  const emergency = v(state, "urgency") === "emergency";
+  if (emergency && measures.length && measures.every((m) => m === "replace_like_for_like"))
+    return { stage: "READY_TO_ACT", reason: "Emergency: restore heat now with a like-for-like replacement; plan electrification later." };
+  if (!measures.length || !has(state, "owns_home") || !has(state, "zip")) return { stage: "SCOPING" };
+  if (!state.tool.feasibility_findings) return { stage: "FEASIBILITY" };
+  if (emergency) return { stage: "READY_TO_ACT", reason: "Emergency: fix the immediate problem first; optimize later." };
+  if (!state.tool.incentives_surfaced) return { stage: "ECONOMICS" };
+  if (measures.length > 1 && !state.tool.sequence) return { stage: "SEQUENCING" };
+  return { stage: "READY_TO_ACT" };
+}
+
+// Highest-value unknowns for the current stage, in order. The agent resolves the first
+// one with a tool if it can, otherwise asks exactly one question.
+export function nextUnknowns(state) {
+  const { stage } = stageOf(state);
+  const measures = v(state, "intended_measures") || [];
+  const need = [];
+  const want = (f, why, tool = null) => { if (!has(state, f)) need.push({ field: f, why, ...(tool ? { tool } : {}) }); };
+  if (stage === "CURIOUS") { want("trigger", "What brought them here sets urgency"); want("stated_goal", "What they hope to change"); }
+  if (stage === "SCOPING") {
+    want("trigger", "Sets urgency and order");
+    if (!measures.length) need.push({ field: "intended_measures", why: "What they want to do" });
+    want("owns_home", "Renters face different rules");
+    want("zip", "Programs and permits depend on location");
+    if (v(state, "trigger") === "furnace_died") want("urgency", "No heat means emergency");
+  }
+  if (stage === "FEASIBILITY") {
+    want("panel_amperage", "Panel capacity limits what fits");
+    want("sqft", "Needed for the load estimate");
+    if (!has(state, "heating_fuel")) want("heating_fuel", "Existing loads");
+    if (!has(state, "water_heater_fuel")) want("water_heater_fuel", "Existing loads");
+    if (!has(state, "cooking_fuel")) want("cooking_fuel", "Existing loads");
+    if (!has(state, "dryer_fuel")) want("dryer_fuel", "Existing loads");
+    if (need.length === 0) need.push({ field: "feasibility_findings", why: "Run the panel estimate", tool: "estimate_panel_load" });
+  }
+  if (stage === "ECONOMICS") {
+    want("income_bracket", "Some programs depend on income (optional; never required)");
+    need.push({ field: "incentives_surfaced", why: "Check what money is available", tool: "check_incentives" });
+  }
+  if (stage === "SEQUENCING") need.push({ field: "sequence", why: "Decide the order given panel, budget and urgency", tool: "set_sequence" });
+  return { stage, unknowns: need.slice(0, 3) };
+}
+
+// ---------------------------------------------------------------- panel load (NEC 220.83-style triage)
+// Values are typical nameplate VA. This is triage, not an electrician's calculation.
+const VA = {
+  range: { electric: 12000, induction: 11000, induction_120v: 1800, gas: 0 },
+  dryer: { electric: 5600, heat_pump: 3000, heat_pump_120v: 1500, gas: 0, none: 0 },
+  water: { electric_resistance: 4500, heat_pump: 4500, heat_pump_120v: 1000, gas: 0 },
+  heat: { electric_resistance: 10000, heat_pump: 6000, gas: 0, propane: 0, none: 0 },
+  ac: 5000,
+  evse: { 48: 11520, 40: 9600, 32: 7680, 24: 5760, 16: 3840 },
+};
+const baseOther = (sqft) => 3 * sqft + 4500 + 1500; // lighting + small appliance/laundry + dishwasher/disposal
+
+function demandVA({ sqft, range, dryer, water, heat, ac, evseAmps }) {
+  const hvac = Math.max(VA.heat[heat] ?? 0, ac ? VA.ac : 0);
+  const other = baseOther(sqft) + (VA.range[range] ?? 0) + (VA.dryer[dryer] ?? 0) + (VA.water[water] ?? 0) + (evseAmps ? VA.evse[evseAmps] : 0);
+  // 220.83(B)-style: 100% HVAC + 100% of first 8 kVA of other loads + 40% of the rest
+  return hvac + Math.min(other, 8000) + 0.4 * Math.max(0, other - 8000);
+}
+
+export function estimatePanelLoad(state, overrides = {}) {
+  const f = (k, d) => overrides[k] ?? v(state, k) ?? d;
+  const amps = f("panel_amperage");
+  if (!amps) throw new Error("panel_amperage is required");
+  const sqft = f("sqft", 1500);
+  const measures = f("intended_measures", []);
+  const assumed = [];
+  if (!v(state, "sqft") && !overrides.sqft) assumed.push("sqft assumed 1,500");
+
+  const cook = f("cooking_fuel", "gas"), dry = f("dryer_fuel", "gas"), wat = f("water_heater_fuel", "gas"), ht = f("heating_fuel", "gas");
+  for (const [k, val] of [["cooking", cook], ["dryer", dry], ["water heater", wat], ["heating", ht]]) if (val === "unknown") assumed.push(`${k} assumed gas`);
+  const now = {
+    sqft,
+    range: cook === "unknown" ? "gas" : cook === "induction" ? "induction" : cook,
+    dryer: dry === "unknown" ? "gas" : dry,
+    water: wat === "unknown" ? "gas" : wat,
+    heat: ht === "unknown" ? "gas" : ht,
+    ac: f("has_central_ac", false),
+    evseAmps: 0,
+  };
+  const plan = { ...now };
+  if (measures.includes("heat_pump")) { plan.heat = "heat_pump"; plan.ac = false; }
+  if (measures.includes("hpwh")) plan.water = "heat_pump";
+  if (measures.includes("induction")) plan.range = "induction";
+  if (measures.includes("heat_pump_dryer")) plan.dryer = "heat_pump";
+  if (measures.includes("evse")) plan.evseAmps = 40;
+
+  const capacity = amps * 240;
+  const today = demandVA(now), planned = demandVA(plan);
+  const headroom = (d) => Math.round((capacity - d) / 240);
+  const result = {
+    panel_amps: amps,
+    existing_load_amps: Math.round(today / 240),
+    planned_load_amps: Math.round(planned / 240),
+    headroom_after_plan_amps: headroom(planned),
+    fits: planned <= capacity,
+    substitutions: [],
+    assumptions: assumed,
+    method: "NEC 220.83-style estimate, in the spirit of the Watt Diet approach (redwoodenergy.net/watt-diet-calculator). Triage only — an electrician must confirm with a load calculation.",
+  };
+  if (!result.fits) {
+    const steps = [
+      [plan.evseAmps >= 40, "Set the EV charger to 24 A instead of 40 A (still adds ~120 miles overnight)", (p) => { p.evseAmps = 24; }],
+      [plan.water === "heat_pump", "Choose a 120 V plug-in heat pump water heater", (p) => { p.water = "heat_pump_120v"; }],
+      [plan.range === "induction" || plan.range === "electric", "Choose a 120 V battery-assisted induction range", (p) => { p.range = "induction_120v"; }],
+      [plan.dryer === "electric" || plan.dryer === "heat_pump", "Choose a 120 V heat pump dryer", (p) => { p.dryer = "heat_pump_120v"; }],
+      [plan.evseAmps > 16, "Charge at 16 A, or add a load-management device so the car charges only when there's room", (p) => { p.evseAmps = 16; }],
+    ];
+    const p = { ...plan };
+    for (const [applies, label, apply] of steps) {
+      if (demandVA(p) <= capacity) break;
+      if (!applies) continue;
+      const before = demandVA(p);
+      apply(p);
+      result.substitutions.push({ change: label, frees_amps: Math.round((before - demandVA(p)) / 240), headroom_after_amps: headroom(demandVA(p)) });
+    }
+    result.fits_with_substitutions = demandVA(p) <= capacity;
+    if (!result.fits_with_substitutions) result.substitutions.push({ change: "A panel or service upgrade is likely needed. Ask an electrician; the utility may need a load evaluation too." });
+  }
+  return result;
+}
+
+// ---------------------------------------------------------------- incentives (federal: verified Nov 2026)
+export const FEDERAL = [
+  { id: "25C", measures: ["heat_pump", "hpwh"], status: "ended", text: "Federal heat pump / water heater credit (25C) ended for equipment placed in service after Dec 31, 2025.", source_url: "https://www.irs.gov/EnergyCreditFAQs" },
+  { id: "30D", measures: ["ev"], status: "ended", text: "Federal EV purchase credit (30D/25E) ended Sep 30, 2025.", source_url: "https://www.irs.gov/newsroom/faqs-for-modification-of-sections-25C-25D-25E-30C-30D-45L-45W-and-179D-under-public-law-119-21-139-stat-72-july-4-2025-commonly-known-as-the-one-big-beautiful-bill-obbb" },
+  { id: "30C", measures: ["evse"], status: "ended", text: "Federal home EV charger credit (30C) ended for chargers placed in service after June 30, 2026.", source_url: "https://afdc.energy.gov/laws/10513" },
+];
+export const LAST_VERIFIED = "2026-11-30";
+
+export function federalCredits(measures) {
+  const m = new Set(measures);
+  return FEDERAL.filter((c) => c.measures.some((x) => m.has(x) || (x === "ev" && (m.has("evse") || m.has("ev")))));
+}
+
+export const SAFE_FIELDS_FOR_LOG = Object.keys(FIELDS).filter((k) => k !== "zip");
+export { TOOL_FIELDS };
