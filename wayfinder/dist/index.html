@@ -1371,6 +1371,8 @@ const RATES = {
       periods: { peak: { hours: [16, 21], days: "all" }, part: { hours: [[15, 16], [21, 24]], days: "all" } },
       summer: { peak: 0.55214, part: 0.39026, off: 0.33358 }, winter: { peak: 0.32063, part: 0.29854, off: 0.28468 },
       requires: ["ev", "battery", "heat_pump"],
+      // Eval 2026-12-02: one home matched PG&E's Rate Plan Analyzer within 2% on four plans, but E-ELEC came out ~11% below it. Cause unknown.
+      caution: "In testing, this estimate ran lower than PG&E's own rate analyzer. Check E-ELEC in your PG&E account before switching.",
     },
   },
   // Baseline allowance, kWh per day: [summer, winter] for basic (gas heat) and all-electric homes.
@@ -1457,6 +1459,7 @@ function compareRates(usage, opts = {}) {
       cost: money((lo + hi) / 2),
       annual: scale ? money((lo + hi) / 2) : null,
       source: p.source,
+      ...(p.caution ? { caution: p.caution } : {}),
     };
   }).sort((a, b) => a.cost - b.cost);
 
@@ -1476,6 +1479,7 @@ function compareRates(usage, opts = {}) {
 
   return {
     supported: true,
+    best_caution: best?.caution ?? null,
     period: { from: usage.from, to: usage.to, days, full_year: fullYear },
     plans,
     best_eligible: best?.id ?? null,
@@ -1563,6 +1567,7 @@ REAL RATE COMPARISON
 - If they don't qualify for a plan (an EV, battery or heat pump is required), say so; you may mention it would become an option.
 - You never switch the plan. End with a yes/no offer such as "Want me to walk you through switching to E-TOU-D in your PG&E account?" The homeowner makes the change.
 - Mention once, briefly, that totals are estimates from published rates and exclude taxes.
+- If a plan has a caution (best_caution or a plan's caution), never recommend switching to it on this estimate alone; tell them to check it in their utility account first.
 
 REAL USAGE DATA
 - The homeowner may upload their own utility usage file. Its summary appears in TOOL_FINDINGS as usage. When it's there, prefer it over guesses: call get_my_usage_profile, then run estimate_panel_load again, and say which numbers came from their data and which from questions.
@@ -1884,7 +1889,7 @@ const ui = {
     const rows = r.plans.map((p) => {
       const val = r.period.full_year ? p.annual : p.cost;
       const range = p.cost_low !== p.cost_high && !r.period.full_year ? ` <span class="small">($${p.cost_low}–$${p.cost_high})</span>` : "";
-      const tag = p.id === r.best_eligible ? " · best for you" : p.id === r.current_plan ? " · your plan" : !p.eligible ? " · needs EV, battery or heat pump" : "";
+      const tag = (p.id === r.best_eligible ? " · best for you" : p.id === r.current_plan ? " · your plan" : !p.eligible ? " · needs EV, battery or heat pump" : "") + (p.caution ? " · ⚠ check with PG&E" : "");
       return `<div class="rate ${p.id === r.best_eligible ? "best" : p.id === r.current_plan ? "cur" : ""} ${p.eligible ? "" : "na"}"><span>${esc(p.name)}<span class="small">${esc(tag)}</span></span><b>$${esc(val)}${range}</b><span class="bar"><i style="width:${Math.round((p.cost / max) * 100)}%"></i></span></div>`;
     }).join("");
     addEl(`<div class="card photo"><h3>Your usage on each rate plan</h3><p class="small">Estimated electricity cost ${esc(per)}, using your own data and published PG&E rates.</p><div class="rates">${rows}</div><details class="small"><summary>How this was calculated</summary><ul>${r.assumptions.map((a) => `<li>${esc(a)}</li>`).join("")}</ul></details></div>`);

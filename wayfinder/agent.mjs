@@ -60,6 +60,7 @@ REAL RATE COMPARISON
 - If they don't qualify for a plan (an EV, battery or heat pump is required), say so; you may mention it would become an option.
 - You never switch the plan. End with a yes/no offer such as "Want me to walk you through switching to E-TOU-D in your PG&E account?" The homeowner makes the change.
 - Mention once, briefly, that totals are estimates from published rates and exclude taxes.
+- If a plan has a caution (best_caution or a plan's caution), never recommend switching to it on this estimate alone; tell them to check it in their utility account first.
 
 REAL USAGE DATA
 - The homeowner may upload their own utility usage file. Its summary appears in TOOL_FINDINGS as usage. When it's there, prefer it over guesses: call get_my_usage_profile, then run estimate_panel_load again, and say which numbers came from their data and which from questions.

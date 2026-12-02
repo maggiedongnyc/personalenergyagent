@@ -38,6 +38,8 @@ export const RATES = {
       periods: { peak: { hours: [16, 21], days: "all" }, part: { hours: [[15, 16], [21, 24]], days: "all" } },
       summer: { peak: 0.55214, part: 0.39026, off: 0.33358 }, winter: { peak: 0.32063, part: 0.29854, off: 0.28468 },
       requires: ["ev", "battery", "heat_pump"],
+      // Eval 2026-12-02: one home matched PG&E's Rate Plan Analyzer within 2% on four plans, but E-ELEC came out ~11% below it. Cause unknown.
+      caution: "In testing, this estimate ran lower than PG&E's own rate analyzer. Check E-ELEC in your PG&E account before switching.",
     },
   },
   // Baseline allowance, kWh per day: [summer, winter] for basic (gas heat) and all-electric homes.
@@ -124,6 +126,7 @@ export function compareRates(usage, opts = {}) {
       cost: money((lo + hi) / 2),
       annual: scale ? money((lo + hi) / 2) : null,
       source: p.source,
+      ...(p.caution ? { caution: p.caution } : {}),
     };
   }).sort((a, b) => a.cost - b.cost);
 
@@ -143,6 +146,7 @@ export function compareRates(usage, opts = {}) {
 
   return {
     supported: true,
+    best_caution: best?.caution ?? null,
     period: { from: usage.from, to: usage.to, days, full_year: fullYear },
     plans,
     best_eligible: best?.id ?? null,
