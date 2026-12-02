@@ -116,6 +116,17 @@ export function analyzeUsage(rows) {
   const quietNight = nights[Math.floor(nights.length * 0.2)] || 0; // a typical night without extra load
   const evNights = nights.filter((n) => n > quietNight + 6).length;
   const coverageDays = byDay.size;
+  // What the load shape suggests about the home (offered as inferences, never as facts).
+  const shoulder = season([4, 5, 10, 11]), winterAvg = season([12, 1, 2]), summerAvg = season([6, 7, 8, 9]);
+  const inferences = [];
+  if (shoulder && winterAvg !== null) {
+    if (winterAvg - shoulder > 6 && winterAvg > 1.35 * shoulder) inferences.push({ field: "heating_fuel_hint", value: "electric", why: `Winter use (${winterAvg} kWh/day) is well above spring and fall (${shoulder}), which usually means electric heating.` });
+    else inferences.push({ field: "heating_fuel", value: "gas", why: `Winter use (${winterAvg} kWh/day) is close to spring and fall (${shoulder}), so heating is probably not electric.` });
+  }
+  if (shoulder && summerAvg !== null) {
+    const ac = summerAvg - shoulder > 4 && summerAvg > 1.3 * shoulder;
+    inferences.push({ field: "has_central_ac", value: ac, why: ac ? `Summer use (${summerAvg} kWh/day) rises well above spring and fall (${shoulder}), which usually means air conditioning.` : `Summer use doesn't rise much, so there's probably no central AC.` });
+  }
   const peakAmps125 = (peakKw * 1000 * 1.25) / 240;
   return {
     source: "homeowner's utility data file",
@@ -139,6 +150,7 @@ export function analyzeUsage(rows) {
     measured_method: coverageDays >= 330
       ? "NEC 220.87-style: 125% of the highest 15-minute demand over a year"
       : "Less than a year of data: the measured peak may miss summer or winter highs",
+    inferences,
     caveat: minutes > 15 ? "Hourly data averages out short peaks; 15-minute data is better for panel sizing." : null,
   };
 }

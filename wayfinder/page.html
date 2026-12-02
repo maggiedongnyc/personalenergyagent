@@ -122,6 +122,7 @@ aside h2{font-size:20px;margin-bottom:8px}
     <div>
       <h2>What Wayfinder knows</h2>
       <div class="facts" id="facts"><p class="empty">Nothing yet. Everything it learns shows here, with where it came from.</p></div>
+      <p class="status" style="margin:8px 0 0">Wayfinder remembers your home for next time. <button class="chip" type="button" id="forget" style="min-height:32px;padding:4px 10px">Forget my home</button></p>
     </div>
     <div>
       <h2>Tools used</h2>
@@ -169,7 +170,7 @@ function md(text) {
   return out + (inList ? "</ul>" : "");
 }
 
-let agent, history, sample = null, db = null, uid = null, run, busy = false, rating = 0, saveTimer = null;
+let agent, history, sample = null, db = null, uid = null, run, busy = false, rating = 0, saveTimer = null, savedHome = null;
 
 function scrollDown() { const c = $("chat"); c.scrollTop = c.scrollHeight; }
 function addMsg(cls, html) { const d = document.createElement("div"); d.className = "msg " + cls; d.innerHTML = html; $("chat").appendChild(d); scrollDown(); return d; }
@@ -253,6 +254,7 @@ function newRun() {
   $("chips").innerHTML = STARTERS.map((s) => `<button class="chip" type="button">${esc(s)}</button>`).join("");
   rating = 0; drawStars(); $("fb").value = ""; $("fbstatus").textContent = ""; $("usagecard").innerHTML = "";
   renderSide();
+  restoreHome();
 }
 
 function queueSave() {
@@ -272,6 +274,10 @@ function save() {
       const runs = (Array.isArray(d?.runs) ? d.runs : []).filter((r) => r.id !== run.id);
       runs.push(JSON.parse(JSON.stringify(run)));
       await ref.set({ runs: runs.slice(-15), updated: new Date().toISOString() });
+      if (Object.keys(agent.state.fields).length || agent.state.tool.usage_profile) {
+        savedHome = { fields: JSON.parse(JSON.stringify(agent.state.fields)), usage: agent.state.tool.usage_profile || null, updated: new Date().toISOString() };
+        await db.doc("homes/" + uid).set(savedHome);
+      }
       saveOk = true;
     } catch (e) {
       console.warn("save failed", e);
@@ -356,6 +362,28 @@ $("usagecard").addEventListener("click", (e) => {
   renderSide(); queueSave();
 });
 
+function homeLine(f) {
+  const v = (k) => f[k]?.value;
+  const bits = [v("year_built") && `built ${v("year_built")}`, v("sqft") && `${v("sqft")} sq ft`, v("panel_amperage") && `${v("panel_amperage")} A panel`, v("intended_measures") && `planning ${nice(v("intended_measures"))}`].filter(Boolean);
+  return bits.join(", ");
+}
+function restoreHome() {
+  if (!savedHome?.fields || run.transcript.length) return;
+  agent.state.fields = JSON.parse(JSON.stringify(savedHome.fields));
+  if (savedHome.usage) { agent.attachUsage(savedHome.usage); run.usage = savedHome.usage; $("usagecard").innerHTML = usageCard(savedHome.usage); }
+  run.events.push({ type: "home_restored", t: Date.now() });
+  const line = homeLine(agent.state.fields);
+  $("chat").innerHTML = "";
+  addMsg("bot", md(`Welcome back. I remember your home${line ? ` (${line})` : ""}${savedHome.usage ? " and your usage data" : ""}. Tell me what's changed or what you'd like to do next.`));
+  renderSide();
+}
+$("forget").addEventListener("click", async () => {
+  savedHome = null;
+  try { if (db && uid) await db.doc("homes/" + uid).delete(); } catch (e) { console.warn(e); }
+  newRun();
+  addMsg("bot", md("Done. I've forgotten your home. We're starting fresh."));
+});
+
 function drawStars() { $("stars").innerHTML = [1, 2, 3, 4, 5].map((n) => `<button type="button" aria-pressed="${n === rating}" data-n="${n}">${n}</button>`).join(""); }
 $("stars").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; rating = +b.dataset.n; drawStars(); });
 $("sendfb").addEventListener("click", () => {
@@ -378,6 +406,11 @@ newRun();
     db = await window.claude?.use?.("db") ?? null;
     const user = await window.claude?.use?.("user") ?? null;
     uid = user ? await user.id() : null;
+    if (db && uid) {
+      const snap = await Promise.race([db.doc("homes/" + uid).get(), new Promise((r) => setTimeout(() => r(null), 8000))]);
+      const d = typeof snap?.data === "function" ? snap.data() : (snap?.data ?? snap);
+      if (d?.fields) { savedHome = d; restoreHome(); }
+    }
   } catch (e) { console.warn(e); }
   if (sample) { $("input").disabled = false; $("send").disabled = false; }
   else addMsg("bot", md("To talk with Wayfinder, open this page on **claude.ai** and sign in. It runs on your own Claude account."));

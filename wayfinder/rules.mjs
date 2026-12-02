@@ -119,7 +119,7 @@ export function stageOf(state) {
   const emergency = v(state, "urgency") === "emergency";
   if (emergency && measures.length && measures.every((m) => m === "replace_like_for_like"))
     return { stage: "READY_TO_ACT", reason: "Emergency: restore heat now with a like-for-like replacement; plan electrification later." };
-  if (!measures.length || !has(state, "owns_home") || !has(state, "zip")) return { stage: "SCOPING" };
+  if (!measures.length) return { stage: "SCOPING" };
   if (!state.tool.feasibility_findings) return { stage: "FEASIBILITY" };
   if (emergency) return { stage: "READY_TO_ACT", reason: "Emergency: fix the immediate problem first; optimize later." };
   if (!state.tool.incentives_surfaced) return { stage: "ECONOMICS" };
@@ -127,36 +127,58 @@ export function stageOf(state) {
   return { stage: "READY_TO_ACT" };
 }
 
-// Highest-value unknowns for the current stage, in order. The agent resolves the first
-// one with a tool if it can, otherwise asks exactly one question.
+// Highest-value unknowns for the current stage, in order. Value of information: a fact is
+// only worth a question if its answer could change the result. Everything else is assumed
+// (and said out loud) or retrieved with a tool.
+const FUELS = ["heating_fuel", "water_heater_fuel", "cooking_fuel", "dryer_fuel"];
+const HIGH = { heating_fuel: "electric_resistance", water_heater_fuel: "electric_resistance", cooking_fuel: "electric", dryer_fuel: "electric", sqft: 2800, has_central_ac: true };
+const LOW = { heating_fuel: "gas", water_heater_fuel: "gas", cooking_fuel: "gas", dryer_fuel: "gas", sqft: 1100, has_central_ac: false };
+const verdict = (r) => (r.primary === "measured" ? r.measured.fits : r.fits || !!r.fits_with_substitutions);
+
+export function panelSensitivity(state) {
+  if (!has(state, "panel_amperage")) return { decisive: false, ask: "panel_amperage" };
+  const unknown = [...FUELS, "sqft", "has_central_ac"].filter((f) => !has(state, f));
+  if (!unknown.length) return { decisive: true, unknown: [] };
+  const pick = (src, only) => Object.fromEntries(unknown.map((f) => [f, (only ? f === only : true) ? src[f] : LOW[f]]));
+  const lo = verdict(estimatePanelLoad(state, pick(LOW)));
+  const hi = verdict(estimatePanelLoad(state, pick(HIGH)));
+  if (lo === hi) return { decisive: true, unknown, verdict_either_way: lo };
+  // Which single unknown flips it, or moves the load most?
+  let best = null, bestSwing = -1;
+  for (const f of unknown) {
+    const a = estimatePanelLoad(state, pick(LOW)), b = estimatePanelLoad(state, pick(HIGH, f));
+    const amps = (r) => (r.primary === "measured" ? r.measured.planned_load_amps : r.planned_load_amps);
+    const swing = (verdict(a) !== verdict(b) ? 1000 : 0) + Math.abs(amps(b) - amps(a));
+    if (swing > bestSwing) { bestSwing = swing; best = f; }
+  }
+  return { decisive: false, ask: best, unknown };
+}
+
 export function nextUnknowns(state) {
   const { stage } = stageOf(state);
   const measures = v(state, "intended_measures") || [];
   const need = [];
-  const want = (f, why, tool = null) => { if (!has(state, f)) need.push({ field: f, why, ...(tool ? { tool } : {}) }); };
-  if (stage === "CURIOUS") { want("trigger", "What brought them here sets urgency"); want("stated_goal", "What they hope to change"); }
+  const ask = (f, why) => need.push({ field: f, ask: true, why });
+  const tool = (f, t, why, extra = {}) => need.push({ field: f, tool: t, why, ...extra });
+  if (stage === "CURIOUS") { if (!has(state, "stated_goal")) ask("stated_goal", "What they hope to change"); }
   if (stage === "SCOPING") {
-    want("trigger", "Sets urgency and order");
-    if (!measures.length) need.push({ field: "intended_measures", why: "What they want to do" });
-    want("owns_home", "Renters face different rules");
-    want("zip", "Programs and permits depend on location");
-    if (v(state, "trigger") === "furnace_died") want("urgency", "No heat means emergency");
+    if (!measures.length) ask("intended_measures", "What they want to do (infer it from what they said if you can)");
+    if (v(state, "trigger") === "furnace_died" && !has(state, "urgency")) ask("urgency", "No heat means emergency");
   }
   if (stage === "FEASIBILITY") {
-    want("panel_amperage", "Panel capacity limits what fits");
-    want("sqft", "Needed for the load estimate");
-    if (!has(state, "heating_fuel")) want("heating_fuel", "Existing loads");
-    if (!has(state, "water_heater_fuel")) want("water_heater_fuel", "Existing loads");
-    if (!has(state, "cooking_fuel")) want("cooking_fuel", "Existing loads");
-    if (!has(state, "dryer_fuel")) want("dryer_fuel", "Existing loads");
-    if (need.length === 0) need.push({ field: "feasibility_findings", why: "Run the panel estimate", tool: "estimate_panel_load" });
+    const sens = panelSensitivity(state);
+    if (sens.ask === "panel_amperage" && sens.decisive === false && !has(state, "panel_amperage")) ask("panel_amperage", "Panel capacity limits what fits; it can't be inferred (a photo of the panel label also works)");
+    else if (sens.decisive) tool("feasibility_findings", "estimate_panel_load", "The unknowns can't change the answer: run it and state the assumptions", { assume: sens.unknown || [] });
+    else ask(sens.ask, `This one answer changes whether the panel fits; everything else can be assumed`);
   }
-  if (stage === "ECONOMICS") {
-    want("income_bracket", "Some programs depend on income (optional; never required)");
-    need.push({ field: "incentives_surfaced", why: "Check what money is available", tool: "check_incentives" });
+  if (stage === "ECONOMICS") tool("incentives_surfaced", "check_incentives", "Check what money is available; income-based programs can be shown as 'if you qualify' without asking income");
+  if (stage === "SEQUENCING") tool("sequence", "set_sequence", "Decide the order given panel, budget and urgency");
+  if (stage === "READY_TO_ACT" && !state.tool.contractor_kit) {
+    if (!has(state, "zip")) ask("zip", "Only now: contractor directories and the quote request need it (only if they want quotes)");
+    else tool("contractor_kit", "prepare_contractor_kit", "If they want to move forward");
   }
-  if (stage === "SEQUENCING") need.push({ field: "sequence", why: "Decide the order given panel, budget and urgency", tool: "set_sequence" });
-  return { stage, unknowns: need.slice(0, 3) };
+  const assumptions = Object.entries(state.fields).filter(([, x]) => x.provenance === "inferred").map(([k, x]) => `${k}=${JSON.stringify(x.value)}`);
+  return { stage, unknowns: need.slice(0, 2), questions_needed: need.filter((n) => n.ask).length, assumptions_to_confirm: assumptions };
 }
 
 // ---------------------------------------------------------------- panel load (NEC 220.83-style triage)

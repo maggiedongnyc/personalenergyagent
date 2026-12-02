@@ -122,6 +122,7 @@ aside h2{font-size:20px;margin-bottom:8px}
     <div>
       <h2>What Wayfinder knows</h2>
       <div class="facts" id="facts"><p class="empty">Nothing yet. Everything it learns shows here, with where it came from.</p></div>
+      <p class="status" style="margin:8px 0 0">Wayfinder remembers your home for next time. <button class="chip" type="button" id="forget" style="min-height:32px;padding:4px 10px">Forget my home</button></p>
     </div>
     <div>
       <h2>Tools used</h2>
@@ -723,7 +724,7 @@ function stageOf(state) {
   const emergency = v(state, "urgency") === "emergency";
   if (emergency && measures.length && measures.every((m) => m === "replace_like_for_like"))
     return { stage: "READY_TO_ACT", reason: "Emergency: restore heat now with a like-for-like replacement; plan electrification later." };
-  if (!measures.length || !has(state, "owns_home") || !has(state, "zip")) return { stage: "SCOPING" };
+  if (!measures.length) return { stage: "SCOPING" };
   if (!state.tool.feasibility_findings) return { stage: "FEASIBILITY" };
   if (emergency) return { stage: "READY_TO_ACT", reason: "Emergency: fix the immediate problem first; optimize later." };
   if (!state.tool.incentives_surfaced) return { stage: "ECONOMICS" };
@@ -731,36 +732,58 @@ function stageOf(state) {
   return { stage: "READY_TO_ACT" };
 }
 
-// Highest-value unknowns for the current stage, in order. The agent resolves the first
-// one with a tool if it can, otherwise asks exactly one question.
+// Highest-value unknowns for the current stage, in order. Value of information: a fact is
+// only worth a question if its answer could change the result. Everything else is assumed
+// (and said out loud) or retrieved with a tool.
+const FUELS = ["heating_fuel", "water_heater_fuel", "cooking_fuel", "dryer_fuel"];
+const HIGH = { heating_fuel: "electric_resistance", water_heater_fuel: "electric_resistance", cooking_fuel: "electric", dryer_fuel: "electric", sqft: 2800, has_central_ac: true };
+const LOW = { heating_fuel: "gas", water_heater_fuel: "gas", cooking_fuel: "gas", dryer_fuel: "gas", sqft: 1100, has_central_ac: false };
+const verdict = (r) => (r.primary === "measured" ? r.measured.fits : r.fits || !!r.fits_with_substitutions);
+
+function panelSensitivity(state) {
+  if (!has(state, "panel_amperage")) return { decisive: false, ask: "panel_amperage" };
+  const unknown = [...FUELS, "sqft", "has_central_ac"].filter((f) => !has(state, f));
+  if (!unknown.length) return { decisive: true, unknown: [] };
+  const pick = (src, only) => Object.fromEntries(unknown.map((f) => [f, (only ? f === only : true) ? src[f] : LOW[f]]));
+  const lo = verdict(estimatePanelLoad(state, pick(LOW)));
+  const hi = verdict(estimatePanelLoad(state, pick(HIGH)));
+  if (lo === hi) return { decisive: true, unknown, verdict_either_way: lo };
+  // Which single unknown flips it, or moves the load most?
+  let best = null, bestSwing = -1;
+  for (const f of unknown) {
+    const a = estimatePanelLoad(state, pick(LOW)), b = estimatePanelLoad(state, pick(HIGH, f));
+    const amps = (r) => (r.primary === "measured" ? r.measured.planned_load_amps : r.planned_load_amps);
+    const swing = (verdict(a) !== verdict(b) ? 1000 : 0) + Math.abs(amps(b) - amps(a));
+    if (swing > bestSwing) { bestSwing = swing; best = f; }
+  }
+  return { decisive: false, ask: best, unknown };
+}
+
 function nextUnknowns(state) {
   const { stage } = stageOf(state);
   const measures = v(state, "intended_measures") || [];
   const need = [];
-  const want = (f, why, tool = null) => { if (!has(state, f)) need.push({ field: f, why, ...(tool ? { tool } : {}) }); };
-  if (stage === "CURIOUS") { want("trigger", "What brought them here sets urgency"); want("stated_goal", "What they hope to change"); }
+  const ask = (f, why) => need.push({ field: f, ask: true, why });
+  const tool = (f, t, why, extra = {}) => need.push({ field: f, tool: t, why, ...extra });
+  if (stage === "CURIOUS") { if (!has(state, "stated_goal")) ask("stated_goal", "What they hope to change"); }
   if (stage === "SCOPING") {
-    want("trigger", "Sets urgency and order");
-    if (!measures.length) need.push({ field: "intended_measures", why: "What they want to do" });
-    want("owns_home", "Renters face different rules");
-    want("zip", "Programs and permits depend on location");
-    if (v(state, "trigger") === "furnace_died") want("urgency", "No heat means emergency");
+    if (!measures.length) ask("intended_measures", "What they want to do (infer it from what they said if you can)");
+    if (v(state, "trigger") === "furnace_died" && !has(state, "urgency")) ask("urgency", "No heat means emergency");
   }
   if (stage === "FEASIBILITY") {
-    want("panel_amperage", "Panel capacity limits what fits");
-    want("sqft", "Needed for the load estimate");
-    if (!has(state, "heating_fuel")) want("heating_fuel", "Existing loads");
-    if (!has(state, "water_heater_fuel")) want("water_heater_fuel", "Existing loads");
-    if (!has(state, "cooking_fuel")) want("cooking_fuel", "Existing loads");
-    if (!has(state, "dryer_fuel")) want("dryer_fuel", "Existing loads");
-    if (need.length === 0) need.push({ field: "feasibility_findings", why: "Run the panel estimate", tool: "estimate_panel_load" });
+    const sens = panelSensitivity(state);
+    if (sens.ask === "panel_amperage" && sens.decisive === false && !has(state, "panel_amperage")) ask("panel_amperage", "Panel capacity limits what fits; it can't be inferred (a photo of the panel label also works)");
+    else if (sens.decisive) tool("feasibility_findings", "estimate_panel_load", "The unknowns can't change the answer: run it and state the assumptions", { assume: sens.unknown || [] });
+    else ask(sens.ask, `This one answer changes whether the panel fits; everything else can be assumed`);
   }
-  if (stage === "ECONOMICS") {
-    want("income_bracket", "Some programs depend on income (optional; never required)");
-    need.push({ field: "incentives_surfaced", why: "Check what money is available", tool: "check_incentives" });
+  if (stage === "ECONOMICS") tool("incentives_surfaced", "check_incentives", "Check what money is available; income-based programs can be shown as 'if you qualify' without asking income");
+  if (stage === "SEQUENCING") tool("sequence", "set_sequence", "Decide the order given panel, budget and urgency");
+  if (stage === "READY_TO_ACT" && !state.tool.contractor_kit) {
+    if (!has(state, "zip")) ask("zip", "Only now: contractor directories and the quote request need it (only if they want quotes)");
+    else tool("contractor_kit", "prepare_contractor_kit", "If they want to move forward");
   }
-  if (stage === "SEQUENCING") need.push({ field: "sequence", why: "Decide the order given panel, budget and urgency", tool: "set_sequence" });
-  return { stage, unknowns: need.slice(0, 3) };
+  const assumptions = Object.entries(state.fields).filter(([, x]) => x.provenance === "inferred").map(([k, x]) => `${k}=${JSON.stringify(x.value)}`);
+  return { stage, unknowns: need.slice(0, 2), questions_needed: need.filter((n) => n.ask).length, assumptions_to_confirm: assumptions };
 }
 
 // ---------------------------------------------------------------- panel load (NEC 220.83-style triage)
@@ -942,7 +965,7 @@ function contractorKit(state) {
   };
 }
 
-return { STAGES, TERMINAL, FIELDS, newState, applyUpdates, safetyCheck, stageOf, nextUnknowns, estimatePanelLoad, FEDERAL, LAST_VERIFIED, federalCredits, SAFE_FIELDS_FOR_LOG, CONTRACTOR_LINKS_CA, contractorKit, TOOL_FIELDS };
+return { STAGES, TERMINAL, FIELDS, newState, applyUpdates, safetyCheck, stageOf, panelSensitivity, nextUnknowns, estimatePanelLoad, FEDERAL, LAST_VERIFIED, federalCredits, SAFE_FIELDS_FOR_LOG, CONTRACTOR_LINKS_CA, contractorKit, TOOL_FIELDS };
 })();
 const __interval = (() => {
 // Green Button usage files -> a privacy-safe summary. Runs entirely in the browser.
@@ -1063,6 +1086,17 @@ function analyzeUsage(rows) {
   const quietNight = nights[Math.floor(nights.length * 0.2)] || 0; // a typical night without extra load
   const evNights = nights.filter((n) => n > quietNight + 6).length;
   const coverageDays = byDay.size;
+  // What the load shape suggests about the home (offered as inferences, never as facts).
+  const shoulder = season([4, 5, 10, 11]), winterAvg = season([12, 1, 2]), summerAvg = season([6, 7, 8, 9]);
+  const inferences = [];
+  if (shoulder && winterAvg !== null) {
+    if (winterAvg - shoulder > 6 && winterAvg > 1.35 * shoulder) inferences.push({ field: "heating_fuel_hint", value: "electric", why: `Winter use (${winterAvg} kWh/day) is well above spring and fall (${shoulder}), which usually means electric heating.` });
+    else inferences.push({ field: "heating_fuel", value: "gas", why: `Winter use (${winterAvg} kWh/day) is close to spring and fall (${shoulder}), so heating is probably not electric.` });
+  }
+  if (shoulder && summerAvg !== null) {
+    const ac = summerAvg - shoulder > 4 && summerAvg > 1.3 * shoulder;
+    inferences.push({ field: "has_central_ac", value: ac, why: ac ? `Summer use (${summerAvg} kWh/day) rises well above spring and fall (${shoulder}), which usually means air conditioning.` : `Summer use doesn't rise much, so there's probably no central AC.` });
+  }
   const peakAmps125 = (peakKw * 1000 * 1.25) / 240;
   return {
     source: "homeowner's utility data file",
@@ -1086,6 +1120,7 @@ function analyzeUsage(rows) {
     measured_method: coverageDays >= 330
       ? "NEC 220.87-style: 125% of the highest 15-minute demand over a year"
       : "Less than a year of data: the measured peak may miss summer or winter highs",
+    inferences,
     caveat: minutes > 15 ? "Hourly data averages out short peaks; 15-minute data is better for panel sizing." : null,
   };
 }
@@ -1101,10 +1136,16 @@ const { requestConsent, getUsageSummary, getEnrollments, compareRatePlans, check
 
 const INSTRUCTIONS = `You are Wayfinder, a personal agent that helps a homeowner with a home-energy project or life event: buying an EV, a furnace that died, a new house, high bills, or just curiosity. You work for the homeowner, not for a utility or contractor.
 
+ASK LESS. An agent should already know most of the context.
+- Pull every fact you can from what they've said, including what's implied ("my house" means they own it; "my Tesla" means they have an EV). Record stated facts as "stated_by_homeowner" and sensible guesses as "inferred".
+- Ask a question only when NEXT_UNKNOWNS marks it ask:true. Code marks a question only when its answer could change the result. Otherwise use the tool it names, assume the rest, and say so in one line: "I assumed gas heat and a gas water heater; tell me if that's wrong."
+- Never ask for something already in STATE or in the usage summary, and never ask the same thing twice.
+- Many turns should end with no question at all, just progress and the next step.
+
 EACH TURN
-1. If the homeowner said anything new about themselves or their home, record it first with update_state (provenance "stated_by_homeowner"). Record your own guesses only as "inferred".
-2. Read STAGE and NEXT_UNKNOWNS below (they are computed by code, not by you). Resolve the first unknown with a tool if a tool can. If not, ask exactly ONE question about it.
-3. Reply in plain, warm, short language: at most about 120 words. At most one question, at the end.
+1. Record anything new with update_state first.
+2. Follow NEXT_UNKNOWNS (computed by code, not by you): run the tool it names, or ask its one question.
+3. Reply in plain, warm, short language: at most about 120 words, at most one question, at the end. List assumptions you made in ASSUMPTIONS_TO_CONFIRM briefly, once.
 
 HARD RULES
 - Never give a dollar amount, amperage, deadline, or eligibility answer unless it came from a tool result or STATE in this conversation. If you don't have it, say you don't know yet.
@@ -1319,10 +1360,12 @@ function createAgent(ui = {}) {
   function context() {
     const nu = nextUnknowns(state);
     const st = stageOf(state);
-    return `\n\nSTAGE: ${st.stage}${st.reason ? ` (${st.reason})` : ""}\nNEXT_UNKNOWNS: ${JSON.stringify(nu.unknowns)}\nSTATE: ${JSON.stringify(state.fields)}\nTOOL_FINDINGS: ${JSON.stringify({ feasibility: state.tool.feasibility_findings ?? null, incentives: state.tool.incentives_surfaced ? "checked" : null, sequence: state.tool.sequence ?? null, utility_access: state.tool.utility_access ?? null, usage: state.tool.usage_profile ? (({ hourly_shape_kwh, monthly_kwh, ...rest }) => rest)(state.tool.usage_profile) : null })}`;
+    return `\n\nSTAGE: ${st.stage}${st.reason ? ` (${st.reason})` : ""}\nNEXT_UNKNOWNS: ${JSON.stringify(nu.unknowns)}\nQUESTIONS_NEEDED: ${nu.questions_needed}\nASSUMPTIONS_TO_CONFIRM: ${JSON.stringify(nu.assumptions_to_confirm)}\nSTATE: ${JSON.stringify(state.fields)}\nTOOL_FINDINGS: ${JSON.stringify({ feasibility: state.tool.feasibility_findings ?? null, incentives: state.tool.incentives_surfaced ? "checked" : null, sequence: state.tool.sequence ?? null, utility_access: state.tool.utility_access ?? null, usage: state.tool.usage_profile ? (({ hourly_shape_kwh, monthly_kwh, ...rest }) => rest)(state.tool.usage_profile) : null })}`;
   }
   function attachUsage(summary) {
     state.tool.usage_profile = summary;
+    const infer = (summary.inferences || []).filter((x) => x.field in { heating_fuel: 1, has_central_ac: 1 });
+    if (infer.length) applyUpdates(state, infer.map((x) => ({ field: x.field, value: x.value, provenance: "inferred" })));
     if (state.tool.feasibility_findings) { try { state.tool.feasibility_findings = estimatePanelLoad(state); } catch {} }
     ui.onState?.(state);
   }
@@ -1351,7 +1394,7 @@ function md(text) {
   return out + (inList ? "</ul>" : "");
 }
 
-let agent, history, sample = null, db = null, uid = null, run, busy = false, rating = 0, saveTimer = null;
+let agent, history, sample = null, db = null, uid = null, run, busy = false, rating = 0, saveTimer = null, savedHome = null;
 
 function scrollDown() { const c = $("chat"); c.scrollTop = c.scrollHeight; }
 function addMsg(cls, html) { const d = document.createElement("div"); d.className = "msg " + cls; d.innerHTML = html; $("chat").appendChild(d); scrollDown(); return d; }
@@ -1435,6 +1478,7 @@ function newRun() {
   $("chips").innerHTML = STARTERS.map((s) => `<button class="chip" type="button">${esc(s)}</button>`).join("");
   rating = 0; drawStars(); $("fb").value = ""; $("fbstatus").textContent = ""; $("usagecard").innerHTML = "";
   renderSide();
+  restoreHome();
 }
 
 function queueSave() {
@@ -1454,6 +1498,10 @@ function save() {
       const runs = (Array.isArray(d?.runs) ? d.runs : []).filter((r) => r.id !== run.id);
       runs.push(JSON.parse(JSON.stringify(run)));
       await ref.set({ runs: runs.slice(-15), updated: new Date().toISOString() });
+      if (Object.keys(agent.state.fields).length || agent.state.tool.usage_profile) {
+        savedHome = { fields: JSON.parse(JSON.stringify(agent.state.fields)), usage: agent.state.tool.usage_profile || null, updated: new Date().toISOString() };
+        await db.doc("homes/" + uid).set(savedHome);
+      }
       saveOk = true;
     } catch (e) {
       console.warn("save failed", e);
@@ -1538,6 +1586,28 @@ $("usagecard").addEventListener("click", (e) => {
   renderSide(); queueSave();
 });
 
+function homeLine(f) {
+  const v = (k) => f[k]?.value;
+  const bits = [v("year_built") && `built ${v("year_built")}`, v("sqft") && `${v("sqft")} sq ft`, v("panel_amperage") && `${v("panel_amperage")} A panel`, v("intended_measures") && `planning ${nice(v("intended_measures"))}`].filter(Boolean);
+  return bits.join(", ");
+}
+function restoreHome() {
+  if (!savedHome?.fields || run.transcript.length) return;
+  agent.state.fields = JSON.parse(JSON.stringify(savedHome.fields));
+  if (savedHome.usage) { agent.attachUsage(savedHome.usage); run.usage = savedHome.usage; $("usagecard").innerHTML = usageCard(savedHome.usage); }
+  run.events.push({ type: "home_restored", t: Date.now() });
+  const line = homeLine(agent.state.fields);
+  $("chat").innerHTML = "";
+  addMsg("bot", md(`Welcome back. I remember your home${line ? ` (${line})` : ""}${savedHome.usage ? " and your usage data" : ""}. Tell me what's changed or what you'd like to do next.`));
+  renderSide();
+}
+$("forget").addEventListener("click", async () => {
+  savedHome = null;
+  try { if (db && uid) await db.doc("homes/" + uid).delete(); } catch (e) { console.warn(e); }
+  newRun();
+  addMsg("bot", md("Done. I've forgotten your home. We're starting fresh."));
+});
+
 function drawStars() { $("stars").innerHTML = [1, 2, 3, 4, 5].map((n) => `<button type="button" aria-pressed="${n === rating}" data-n="${n}">${n}</button>`).join(""); }
 $("stars").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; rating = +b.dataset.n; drawStars(); });
 $("sendfb").addEventListener("click", () => {
@@ -1560,6 +1630,11 @@ newRun();
     db = await window.claude?.use?.("db") ?? null;
     const user = await window.claude?.use?.("user") ?? null;
     uid = user ? await user.id() : null;
+    if (db && uid) {
+      const snap = await Promise.race([db.doc("homes/" + uid).get(), new Promise((r) => setTimeout(() => r(null), 8000))]);
+      const d = typeof snap?.data === "function" ? snap.data() : (snap?.data ?? snap);
+      if (d?.fields) { savedHome = d; restoreHome(); }
+    }
   } catch (e) { console.warn(e); }
   if (sample) { $("input").disabled = false; $("send").disabled = false; }
   else addMsg("bot", md("To talk with Wayfinder, open this page on **claude.ai** and sign in. It runs on your own Claude account."));

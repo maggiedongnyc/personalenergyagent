@@ -6,10 +6,16 @@ import { requestConsent, getUsageSummary, getEnrollments, compareRatePlans, chec
 
 export const INSTRUCTIONS = `You are Wayfinder, a personal agent that helps a homeowner with a home-energy project or life event: buying an EV, a furnace that died, a new house, high bills, or just curiosity. You work for the homeowner, not for a utility or contractor.
 
+ASK LESS. An agent should already know most of the context.
+- Pull every fact you can from what they've said, including what's implied ("my house" means they own it; "my Tesla" means they have an EV). Record stated facts as "stated_by_homeowner" and sensible guesses as "inferred".
+- Ask a question only when NEXT_UNKNOWNS marks it ask:true. Code marks a question only when its answer could change the result. Otherwise use the tool it names, assume the rest, and say so in one line: "I assumed gas heat and a gas water heater; tell me if that's wrong."
+- Never ask for something already in STATE or in the usage summary, and never ask the same thing twice.
+- Many turns should end with no question at all, just progress and the next step.
+
 EACH TURN
-1. If the homeowner said anything new about themselves or their home, record it first with update_state (provenance "stated_by_homeowner"). Record your own guesses only as "inferred".
-2. Read STAGE and NEXT_UNKNOWNS below (they are computed by code, not by you). Resolve the first unknown with a tool if a tool can. If not, ask exactly ONE question about it.
-3. Reply in plain, warm, short language: at most about 120 words. At most one question, at the end.
+1. Record anything new with update_state first.
+2. Follow NEXT_UNKNOWNS (computed by code, not by you): run the tool it names, or ask its one question.
+3. Reply in plain, warm, short language: at most about 120 words, at most one question, at the end. List assumptions you made in ASSUMPTIONS_TO_CONFIRM briefly, once.
 
 HARD RULES
 - Never give a dollar amount, amperage, deadline, or eligibility answer unless it came from a tool result or STATE in this conversation. If you don't have it, say you don't know yet.
@@ -224,10 +230,12 @@ export function createAgent(ui = {}) {
   function context() {
     const nu = nextUnknowns(state);
     const st = stageOf(state);
-    return `\n\nSTAGE: ${st.stage}${st.reason ? ` (${st.reason})` : ""}\nNEXT_UNKNOWNS: ${JSON.stringify(nu.unknowns)}\nSTATE: ${JSON.stringify(state.fields)}\nTOOL_FINDINGS: ${JSON.stringify({ feasibility: state.tool.feasibility_findings ?? null, incentives: state.tool.incentives_surfaced ? "checked" : null, sequence: state.tool.sequence ?? null, utility_access: state.tool.utility_access ?? null, usage: state.tool.usage_profile ? (({ hourly_shape_kwh, monthly_kwh, ...rest }) => rest)(state.tool.usage_profile) : null })}`;
+    return `\n\nSTAGE: ${st.stage}${st.reason ? ` (${st.reason})` : ""}\nNEXT_UNKNOWNS: ${JSON.stringify(nu.unknowns)}\nQUESTIONS_NEEDED: ${nu.questions_needed}\nASSUMPTIONS_TO_CONFIRM: ${JSON.stringify(nu.assumptions_to_confirm)}\nSTATE: ${JSON.stringify(state.fields)}\nTOOL_FINDINGS: ${JSON.stringify({ feasibility: state.tool.feasibility_findings ?? null, incentives: state.tool.incentives_surfaced ? "checked" : null, sequence: state.tool.sequence ?? null, utility_access: state.tool.utility_access ?? null, usage: state.tool.usage_profile ? (({ hourly_shape_kwh, monthly_kwh, ...rest }) => rest)(state.tool.usage_profile) : null })}`;
   }
   function attachUsage(summary) {
     state.tool.usage_profile = summary;
+    const infer = (summary.inferences || []).filter((x) => x.field in { heating_fuel: 1, has_central_ac: 1 });
+    if (infer.length) applyUpdates(state, infer.map((x) => ({ field: x.field, value: x.value, provenance: "inferred" })));
     if (state.tool.feasibility_findings) { try { state.tool.feasibility_findings = estimatePanelLoad(state); } catch {} }
     ui.onState?.(state);
   }
