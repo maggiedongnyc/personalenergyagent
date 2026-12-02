@@ -237,6 +237,28 @@ export function estimatePanelLoad(state, overrides = {}) {
     result.fits_with_substitutions = demandVA(p) <= capacity;
     if (!result.fits_with_substitutions) result.substitutions.push({ change: "A panel or service upgrade is likely needed. Ask an electrician; the utility may need a load evaluation too." });
   }
+
+  // Tier 2: measured existing load from the homeowner's own interval data (NEC 220.87-style).
+  const up = state.tool?.usage_profile;
+  if (up && up.peak_kw > 0) {
+    const nameplate = (s) => Math.max(VA.heat[s.heat] ?? 0, s.ac ? VA.ac : 0) + (VA.range[s.range] ?? 0) + (VA.dryer[s.dryer] ?? 0) + (VA.water[s.water] ?? 0) + (s.evseAmps ? VA.evse[s.evseAmps] : 0);
+    const addedVA = Math.max(0, nameplate(plan) - nameplate(now));
+    const existingVA = up.peak_kw * 1000 * 1.25;
+    const plannedVA = existingVA + addedVA;
+    result.measured = {
+      existing_load_amps: Math.round(existingVA / 240),
+      added_load_amps: Math.round(addedVA / 240),
+      planned_load_amps: Math.round(plannedVA / 240),
+      headroom_amps: Math.round((capacity - plannedVA) / 240),
+      fits: plannedVA <= capacity,
+      based_on: `${up.days_covered} days of ${up.interval_minutes}-minute data, ${up.from} to ${up.to}`,
+      method: up.full_year ? "125% of the measured 12-month peak, plus new loads at nameplate (NEC 220.87-style)" : "Measured peak from less than a year of data, plus new loads at nameplate; may miss seasonal highs",
+      full_year: up.full_year,
+      ...(plan.evseAmps && up.possible_ev_charging_nights_pct >= 20 ? { note: "Their data suggests a car is already charging at home some nights. If so, that load is already in the measured peak; ask before counting a new charger." } : {}),
+    };
+    result.estimate_vs_measured = `Estimate from questions: ${result.existing_load_amps} A existing. From their data: ${result.measured.existing_load_amps} A.`;
+    result.primary = up.full_year && up.interval_minutes <= 15 ? "measured" : "estimate";
+  }
   return result;
 }
 

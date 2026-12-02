@@ -70,6 +70,19 @@ aside h2{font-size:20px;margin-bottom:8px}
 .p-stated{background:var(--ultra-bg);color:var(--ultra)}.p-inferred{background:var(--line);color:var(--soft)}.p-tool{background:var(--amber);color:var(--amber-ink)}
 .empty{font-size:13.5px;color:var(--soft)}
 .tools{font-size:13px;color:var(--soft);display:grid;gap:3px}
+.usage{display:grid;gap:8px;font-size:14px}
+.usage details{font-size:13.5px}.usage summary{cursor:pointer;color:var(--ultra)}
+.usage ol{margin:6px 0;padding-left:20px}
+.drop{border:1.5px dashed var(--line);border-radius:10px;padding:12px;text-align:center;background:var(--bg)}
+.drop input{max-width:100%;font:14px Outfit,sans-serif}
+.ucard{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px;display:grid;gap:6px}
+.ugrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.ugrid b{display:block;font-family:Newsreader,Georgia,serif;font-size:20px;line-height:1.1;white-space:nowrap}
+.ugrid span{font-size:12px;color:var(--soft)}
+.shape{display:grid;grid-template-columns:repeat(24,minmax(0,1fr));gap:1px;align-items:end;height:48px}
+.shape i{display:block;background:var(--ultra);border-radius:2px 2px 0 0;opacity:.75}
+.shape i.pk{background:var(--amber-ink)}
+.axis{display:flex;justify-content:space-between;font-size:11px;color:var(--soft)}
 .feedback{display:grid;gap:8px}
 .stars{display:flex;gap:6px}
 .stars button{width:40px;height:40px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:600 15px Outfit,sans-serif;cursor:pointer}
@@ -110,6 +123,14 @@ aside h2{font-size:20px;margin-bottom:8px}
     <div>
       <h2>Tools used</h2>
       <div class="tools" id="tools"><span class="empty">None yet.</span></div>
+    </div>
+    <div class="usage" id="usagebox">
+      <h2>Add your real usage</h2>
+      <p class="status" style="margin:0">Optional. Lets Wayfinder check your panel with your real numbers instead of estimates.</p>
+      <details><summary>How to download your usage file</summary><ol><li>Sign in to your utility account online.</li><li>Open your usage page (often called Usage or Energy use).</li><li>Choose <b>Green Button: Download My Data</b>.</li><li>Pick electric, 15-minute intervals if offered, the last 12 months, as CSV.</li><li>If you get a .zip file, open it and upload the .csv or .xml inside.</li></ol></details>
+      <div class="drop"><label for="usagefile" class="status">Upload a .csv or .xml file</label><br><input type="file" id="usagefile" accept=".csv,.xml,text/csv,text/xml,application/xml"></div>
+      <p class="status" style="margin:0">Your file is read only in this browser. Your name, address and account number are never sent or saved. Wayfinder sees a usage summary only.</p>
+      <div id="usagecard"></div>
     </div>
     <div class="feedback">
       <h2>How did it do?</h2>
@@ -162,6 +183,10 @@ function renderSide() {
     const lbl = p === "stated_by_homeowner" ? "you said" : p === "retrieved_from_tool" ? "from a tool" : "guessed";
     return `<div class="fact"><span>${esc(LABELS[k] || k)}: <b>${esc(nice(f[k].value))}</b>${f[k].previous !== undefined ? ` <span class="status">(was ${esc(nice(f[k].previous))})</span>` : ""}</span><span class="prov ${cls}">${lbl}</span></div>`;
   }).join("") : `<p class="empty">Nothing yet. Everything it learns shows here, with where it came from.</p>`;
+  if (agent.state.tool.usage_profile) {
+    const u = agent.state.tool.usage_profile;
+    $("facts").insertAdjacentHTML("afterbegin", `<div class="fact"><span>Real usage: <b>${esc(u.days_covered)} days, peak ${esc(u.peak_kw)} kW</b></span><span class="prov p-tool">your file</span></div>`);
+  }
   const t = agent.state.tool.actions_taken;
   $("tools").innerHTML = t.length ? t.slice(-8).map((a) => `<span>${a.ok ? "✓" : "✗"} ${esc(a.name)}${a.summary ? ` · ${esc(a.summary)}` : ""}</span>`).join("") : `<span class="empty">None yet.</span>`;
 }
@@ -198,11 +223,11 @@ const ui = {
 function newRun() {
   agent = __agent.createAgent(ui);
   history = [];
-  run = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), started: new Date().toISOString(), transcript: [], tools: [], events: [], stages: [], feedback: null };
+  run = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), started: new Date().toISOString(), transcript: [], tools: [], events: [], stages: [], feedback: null, usage: null };
   $("chat").innerHTML = "";
   addMsg("bot", md("Hi, I'm Wayfinder. Tell me what's going on with your home or your energy plans, and I'll help you figure out the next step.\n\nYou can type in your own words, or pick one below."));
   $("chips").innerHTML = STARTERS.map((s) => `<button class="chip" type="button">${esc(s)}</button>`).join("");
-  rating = 0; drawStars(); $("fb").value = ""; $("fbstatus").textContent = "";
+  rating = 0; drawStars(); $("fb").value = ""; $("fbstatus").textContent = ""; $("usagecard").innerHTML = "";
   renderSide();
 }
 
@@ -267,6 +292,45 @@ async function send(text) {
   renderSide(); queueSave();
   busy = false; $("send").disabled = false; $("input").focus();
 }
+
+function usageCard(u) {
+  if (!u) return "";
+  const max = Math.max(...u.hourly_shape_kwh, 0.01);
+  const bars = u.hourly_shape_kwh.map((v, h) => `<i class="${h >= 16 && h < 21 ? "pk" : ""}" style="height:${Math.max(4, (v / max) * 100)}%" title="${h}:00 · ${v} kWh"></i>`).join("");
+  return `<div class="ucard"><div class="status">${esc(u.from)} to ${esc(u.to)} · ${esc(u.days_covered)} days · ${esc(u.interval_minutes)}-minute data</div>
+  <div class="ugrid"><div><b>${esc(u.avg_daily_kwh)} kWh</b><span>average per day</span></div><div><b>${esc(u.peak_kw)} kW</b><span>highest demand</span></div>
+  <div><b>${esc(u.share_in_4_to_9pm)}%</b><span>used 4 to 9 p.m.</span></div><div><b>${esc(u.measured_existing_load_amps)} A</b><span>measured load at 125%</span></div></div>
+  <div class="shape" aria-label="Average use by hour of day">${bars}</div><div class="axis"><span>12 a.m.</span><span>noon</span><span>11 p.m.</span></div>
+  ${u.caveat ? `<div class="status">${esc(u.caveat)}</div>` : ""}${u.full_year ? "" : `<div class="status">Less than a year of data, so seasonal peaks may be missing.</div>`}
+  <button class="btn ghost" type="button" id="usageclear" style="justify-self:start">Remove my data</button></div>`;
+}
+async function onUsageFile(file) {
+  if (!file) return;
+  $("usagecard").innerHTML = `<p class="status">Reading ${esc(file.name)}…</p>`;
+  try {
+    if (/\.zip$/i.test(file.name)) throw new Error("That's a .zip file. Open it first, then upload the .csv or .xml inside.");
+    if (file.size > 40e6) throw new Error("That file is very large. Try downloading 12 months only.");
+    const text = await file.text();
+    const summary = __interval.analyzeUsage(__interval.parseGreenButton(text, file.name));
+    agent.attachUsage(summary);
+    run.usage = summary;
+    run.events.push({ type: "usage_uploaded", turn: history.length, t: Date.now() });
+    $("usagecard").innerHTML = usageCard(summary);
+    queueSave();
+    if (sample && !busy && __rules.stageOf(agent.state).stage !== "ESCALATED") send("I just added my usage file.");
+  } catch (e) {
+    $("usagecard").innerHTML = `<p class="status" style="color:var(--rose-ink)">${esc(e.message || "Couldn't read that file.")}</p>`;
+    run.events.push({ type: "usage_error", message: String(e.message || e).slice(0, 200), t: Date.now() });
+  } finally { $("usagefile").value = ""; }
+}
+$("usagefile").addEventListener("change", (e) => onUsageFile(e.target.files[0]));
+$("usagecard").addEventListener("click", (e) => {
+  if (e.target.id !== "usageclear") return;
+  agent.state.tool.usage_profile = null; run.usage = null;
+  run.events.push({ type: "usage_removed", t: Date.now() });
+  $("usagecard").innerHTML = `<p class="status">Removed. Wayfinder will use estimates again.</p>`;
+  renderSide(); queueSave();
+});
 
 function drawStars() { $("stars").innerHTML = [1, 2, 3, 4, 5].map((n) => `<button type="button" aria-pressed="${n === rating}" data-n="${n}">${n}</button>`).join(""); }
 $("stars").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; rating = +b.dataset.n; drawStars(); });

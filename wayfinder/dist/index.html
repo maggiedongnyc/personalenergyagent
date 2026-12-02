@@ -70,6 +70,19 @@ aside h2{font-size:20px;margin-bottom:8px}
 .p-stated{background:var(--ultra-bg);color:var(--ultra)}.p-inferred{background:var(--line);color:var(--soft)}.p-tool{background:var(--amber);color:var(--amber-ink)}
 .empty{font-size:13.5px;color:var(--soft)}
 .tools{font-size:13px;color:var(--soft);display:grid;gap:3px}
+.usage{display:grid;gap:8px;font-size:14px}
+.usage details{font-size:13.5px}.usage summary{cursor:pointer;color:var(--ultra)}
+.usage ol{margin:6px 0;padding-left:20px}
+.drop{border:1.5px dashed var(--line);border-radius:10px;padding:12px;text-align:center;background:var(--bg)}
+.drop input{max-width:100%;font:14px Outfit,sans-serif}
+.ucard{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px;display:grid;gap:6px}
+.ugrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.ugrid b{display:block;font-family:Newsreader,Georgia,serif;font-size:20px;line-height:1.1;white-space:nowrap}
+.ugrid span{font-size:12px;color:var(--soft)}
+.shape{display:grid;grid-template-columns:repeat(24,minmax(0,1fr));gap:1px;align-items:end;height:48px}
+.shape i{display:block;background:var(--ultra);border-radius:2px 2px 0 0;opacity:.75}
+.shape i.pk{background:var(--amber-ink)}
+.axis{display:flex;justify-content:space-between;font-size:11px;color:var(--soft)}
 .feedback{display:grid;gap:8px}
 .stars{display:flex;gap:6px}
 .stars button{width:40px;height:40px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:600 15px Outfit,sans-serif;cursor:pointer}
@@ -110,6 +123,14 @@ aside h2{font-size:20px;margin-bottom:8px}
     <div>
       <h2>Tools used</h2>
       <div class="tools" id="tools"><span class="empty">None yet.</span></div>
+    </div>
+    <div class="usage" id="usagebox">
+      <h2>Add your real usage</h2>
+      <p class="status" style="margin:0">Optional. Lets Wayfinder check your panel with your real numbers instead of estimates.</p>
+      <details><summary>How to download your usage file</summary><ol><li>Sign in to your utility account online.</li><li>Open your usage page (often called Usage or Energy use).</li><li>Choose <b>Green Button: Download My Data</b>.</li><li>Pick electric, 15-minute intervals if offered, the last 12 months, as CSV.</li><li>If you get a .zip file, open it and upload the .csv or .xml inside.</li></ol></details>
+      <div class="drop"><label for="usagefile" class="status">Upload a .csv or .xml file</label><br><input type="file" id="usagefile" accept=".csv,.xml,text/csv,text/xml,application/xml"></div>
+      <p class="status" style="margin:0">Your file is read only in this browser. Your name, address and account number are never sent or saved. Wayfinder sees a usage summary only.</p>
+      <div id="usagecard"></div>
     </div>
     <div class="feedback">
       <h2>How did it do?</h2>
@@ -817,6 +838,28 @@ function estimatePanelLoad(state, overrides = {}) {
     result.fits_with_substitutions = demandVA(p) <= capacity;
     if (!result.fits_with_substitutions) result.substitutions.push({ change: "A panel or service upgrade is likely needed. Ask an electrician; the utility may need a load evaluation too." });
   }
+
+  // Tier 2: measured existing load from the homeowner's own interval data (NEC 220.87-style).
+  const up = state.tool?.usage_profile;
+  if (up && up.peak_kw > 0) {
+    const nameplate = (s) => Math.max(VA.heat[s.heat] ?? 0, s.ac ? VA.ac : 0) + (VA.range[s.range] ?? 0) + (VA.dryer[s.dryer] ?? 0) + (VA.water[s.water] ?? 0) + (s.evseAmps ? VA.evse[s.evseAmps] : 0);
+    const addedVA = Math.max(0, nameplate(plan) - nameplate(now));
+    const existingVA = up.peak_kw * 1000 * 1.25;
+    const plannedVA = existingVA + addedVA;
+    result.measured = {
+      existing_load_amps: Math.round(existingVA / 240),
+      added_load_amps: Math.round(addedVA / 240),
+      planned_load_amps: Math.round(plannedVA / 240),
+      headroom_amps: Math.round((capacity - plannedVA) / 240),
+      fits: plannedVA <= capacity,
+      based_on: `${up.days_covered} days of ${up.interval_minutes}-minute data, ${up.from} to ${up.to}`,
+      method: up.full_year ? "125% of the measured 12-month peak, plus new loads at nameplate (NEC 220.87-style)" : "Measured peak from less than a year of data, plus new loads at nameplate; may miss seasonal highs",
+      full_year: up.full_year,
+      ...(plan.evseAmps && up.possible_ev_charging_nights_pct >= 20 ? { note: "Their data suggests a car is already charging at home some nights. If so, that load is already in the measured peak; ask before counting a new charger." } : {}),
+    };
+    result.estimate_vs_measured = `Estimate from questions: ${result.existing_load_amps} A existing. From their data: ${result.measured.existing_load_amps} A.`;
+    result.primary = up.full_year && up.interval_minutes <= 15 ? "measured" : "estimate";
+  }
   return result;
 }
 
@@ -837,6 +880,154 @@ const SAFE_FIELDS_FOR_LOG = Object.keys(FIELDS).filter((k) => k !== "zip");
 
 
 return { STAGES, TERMINAL, FIELDS, newState, applyUpdates, safetyCheck, stageOf, nextUnknowns, estimatePanelLoad, FEDERAL, LAST_VERIFIED, federalCredits, SAFE_FIELDS_FOR_LOG, TOOL_FIELDS };
+})();
+const __interval = (() => {
+// Green Button usage files -> a privacy-safe summary. Runs entirely in the browser.
+// Accepts the CSV most California utilities export ("Green Button Download My Data") and
+// ESPI XML. Names, addresses and account numbers in the file header are never read into
+// the summary; only timestamps and kWh values are kept.
+
+const MIN = 60000;
+
+// Times are kept as "wall clock" ms (parsed as UTC) so hour-of-day math ignores time zones and DST.
+const wall = (date, time = "00:00") => {
+  const d = date.trim().replace(/\//g, "-");
+  let y, m, dd;
+  if (/^\d{4}-\d{1,2}-\d{1,2}$/.test(d)) [y, m, dd] = d.split("-").map(Number);
+  else if (/^\d{1,2}-\d{1,2}-\d{4}$/.test(d)) { const p = d.split("-").map(Number); [m, dd, y] = p; }
+  else return NaN;
+  const [hh, mm] = time.trim().split(":").map(Number);
+  return Date.UTC(y, m - 1, dd, hh || 0, mm || 0);
+};
+
+function splitCsvLine(line) {
+  const out = []; let cur = "", q = false;
+  for (const ch of line) {
+    if (ch === '"') q = !q;
+    else if (ch === "," && !q) { out.push(cur); cur = ""; }
+    else cur += ch;
+  }
+  out.push(cur);
+  return out.map((s) => s.trim());
+}
+const num = (s) => { const n = parseFloat(String(s ?? "").replace(/[$,]/g, "")); return isFinite(n) ? n : null; };
+
+function parseCsv(text) {
+  const lines = text.split(/\r?\n/);
+  const hi = lines.findIndex((l) => /date/i.test(l) && /(usage|import|kwh|consumption)/i.test(l));
+  if (hi < 0) throw new Error("Couldn't find a header row with a date and kWh usage column.");
+  const head = splitCsvLine(lines[hi]).map((h) => h.toLowerCase());
+  const col = (re) => head.findIndex((h) => re.test(h));
+  const cDate = col(/^date|date$|^start date/), cStart = col(/start time|^start$|^time/), cType = col(/^type/);
+  const cUse = col(/usage|import|consumption|kwh/), cExp = col(/export/), cUnits = col(/^units?$/);
+  if (cDate < 0 || cUse < 0) throw new Error("This file doesn't look like electric interval data.");
+  const rows = [];
+  let units = head[cUse].includes("therm") ? "therms" : "kWh", sawGas = false;
+  for (const l of lines.slice(hi + 1)) {
+    if (!l.trim()) continue;
+    const c = splitCsvLine(l);
+    if (cType >= 0 && c[cType] && !/elec/i.test(c[cType])) { sawGas ||= /gas/i.test(c[cType]); continue; } // skip gas rows
+    if (cUnits >= 0 && c[cUnits] && /therm|ccf/i.test(c[cUnits])) { sawGas = true; continue; }
+    const t = wall(c[cDate] || "", cStart >= 0 ? c[cStart] : "00:00");
+    const kwh = num(c[cUse]);
+    if (!isFinite(t) || kwh === null) continue;
+    rows.push({ t, kwh, exp: cExp >= 0 ? num(c[cExp]) || 0 : 0 });
+  }
+  if (!rows.length && (sawGas || units === "therms")) throw new Error("This file has gas usage only. Please download your electric usage.");
+  return rows;
+}
+
+function parseEspiXml(text) {
+  const mult = Number((text.match(/<(?:\w+:)?powerOfTenMultiplier>(-?\d+)</) || [])[1] || 0);
+  const uom = Number((text.match(/<(?:\w+:)?uom>(\d+)</) || [])[1] || 72); // 72 = Wh
+  const factor = (uom === 72 ? 1 / 1000 : 1) * 10 ** mult;
+  const rows = [];
+  const re = /<(?:\w+:)?IntervalReading>([\s\S]*?)<\/(?:\w+:)?IntervalReading>/g;
+  let m;
+  while ((m = re.exec(text))) {
+    const start = Number((m[1].match(/<(?:\w+:)?start>(\d+)</) || [])[1]);
+    const val = Number((m[1].match(/<(?:\w+:)?value>(-?\d+)</) || [])[1]);
+    if (!isFinite(start) || !isFinite(val)) continue;
+    // ESPI start is UTC seconds; convert to Pacific wall clock (approximate DST: Mar–Oct = UTC-7).
+    const d = new Date(start * 1000), mo = d.getUTCMonth();
+    const offset = mo >= 2 && mo <= 9 ? 7 : 8;
+    rows.push({ t: start * 1000 - offset * 3600000, kwh: val * factor, exp: 0 });
+  }
+  if (!rows.length) throw new Error("No interval readings found in this XML file.");
+  return rows;
+}
+
+function parseGreenButton(text, filename = "") {
+  const isXml = /\.xml$/i.test(filename) || /^\s*<\?xml|<feed|IntervalReading/.test(text.slice(0, 2000));
+  const rows = isXml ? parseEspiXml(text) : parseCsv(text);
+  if (rows.length < 24) throw new Error("Too few readings to analyze. Download at least a month of interval data.");
+  rows.sort((a, b) => a.t - b.t);
+  return rows;
+}
+
+const median = (a) => { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.floor(s.length / 2)] : 0; };
+const round = (n, d = 1) => Math.round(n * 10 ** d) / 10 ** d;
+const iso = (t) => new Date(t).toISOString().slice(0, 16).replace("T", " ");
+
+function analyzeUsage(rows) {
+  const diffs = [];
+  for (let i = 1; i < Math.min(rows.length, 2000); i++) { const d = (rows[i].t - rows[i - 1].t) / MIN; if (d > 0) diffs.push(d); }
+  const minutes = median(diffs) || 60;
+  const perHour = 60 / minutes;
+  const first = rows[0].t, last = rows[rows.length - 1].t + minutes * MIN;
+  const days = Math.max(1, Math.round((last - first) / 864e5));
+  let total = 0, exported = 0, peakKw = 0, peakAt = first, peakWin = 0;
+  const hourSum = new Array(24).fill(0);
+  const byDay = new Map(), byMonth = new Map(), nightByDate = new Map();
+  const kws = [];
+  for (const r of rows) {
+    const d = new Date(r.t), h = d.getUTCHours(), mo = d.getUTCMonth();
+    const use = Math.max(0, r.kwh);
+    total += use; exported += r.exp + Math.max(0, -r.kwh);
+    const kw = use * perHour; kws.push(kw);
+    if (kw > peakKw) { peakKw = kw; peakAt = r.t; }
+    hourSum[h] += use;
+    if (h >= 16 && h < 21) peakWin += use;
+    const day = d.toISOString().slice(0, 10), month = day.slice(0, 7);
+    byDay.set(day, (byDay.get(day) || 0) + use);
+    byMonth.set(month, (byMonth.get(month) || 0) + use);
+    if (h >= 22 || h < 6) { const key = new Date(r.t - (h < 6 ? 864e5 : 0)).toISOString().slice(0, 10); nightByDate.set(key, (nightByDate.get(key) || 0) + use); }
+  }
+  kws.sort((a, b) => a - b);
+  const p99 = kws[Math.floor(kws.length * 0.99)] || peakKw;
+  const season = (months) => { const v = [...byDay].filter(([d]) => months.includes(Number(d.slice(5, 7)))).map(([, k]) => k); return v.length ? round(v.reduce((a, b) => a + b, 0) / v.length) : null; };
+  const nights = [...nightByDate.values()].sort((a, b) => a - b);
+  const quietNight = nights[Math.floor(nights.length * 0.2)] || 0; // a typical night without extra load
+  const evNights = nights.filter((n) => n > quietNight + 6).length;
+  const coverageDays = byDay.size;
+  const peakAmps125 = (peakKw * 1000 * 1.25) / 240;
+  return {
+    source: "homeowner's utility data file",
+    interval_minutes: Math.round(minutes),
+    from: iso(first).slice(0, 10),
+    to: iso(last - minutes * MIN).slice(0, 10),
+    days_covered: coverageDays,
+    full_year: coverageDays >= 330,
+    avg_daily_kwh: round(total / days),
+    summer_avg_daily_kwh: season([6, 7, 8, 9]),
+    winter_avg_daily_kwh: season([12, 1, 2]),
+    peak_kw: round(peakKw, 2),
+    peak_at: iso(peakAt),
+    p99_kw: round(p99, 2),
+    share_in_4_to_9pm: round((peakWin / (total || 1)) * 100, 0),
+    hourly_shape_kwh: hourSum.map((s) => round(s / days, 2)),
+    monthly_kwh: [...byMonth].slice(-12).map(([m, k]) => ({ month: m, kwh: Math.round(k) })),
+    has_solar_export: exported > 1,
+    possible_ev_charging_nights_pct: nights.length ? Math.round((evNights / nights.length) * 100) : 0,
+    measured_existing_load_amps: Math.round(peakAmps125),
+    measured_method: coverageDays >= 330
+      ? "NEC 220.87-style: 125% of the highest 15-minute demand over a year"
+      : "Less than a year of data: the measured peak may miss summer or winter highs",
+    caveat: minutes > 15 ? "Hourly data averages out short peaks; 15-minute data is better for panel sizing." : null,
+  };
+}
+
+return { parseCsv, parseEspiXml, parseGreenButton, analyzeUsage };
 })();
 const __agent = (() => {
 // Wayfinder agent: instructions + tools. Model-agnostic: `createAgent` takes UI hooks and
@@ -867,7 +1058,14 @@ HARD RULES
 - Income is optional and sensitive. Ask only as a range, only when a program depends on it, and accept "prefer not to say".
 - Never ask for a street address, account numbers, or ID numbers. ZIP code is enough.
 - If update_state reports a conflict (two different answers for the same thing), ask the homeowner which is right. Don't pick one silently.
-- If they ask for a person, call escalate_to_human.`;
+- If they ask for a person, call escalate_to_human.
+
+REAL USAGE DATA
+- The homeowner may upload their own utility usage file. Its summary appears in TOOL_FINDINGS as usage. When it's there, prefer it over guesses: call get_my_usage_profile, then run estimate_panel_load again, and say which numbers came from their data and which from questions.
+- If the measured result and the estimate disagree, explain the difference in one or two plain sentences. When the measured result is primary, lead with it.
+- Never quote dollar savings from the usage file; this tool has no verified rates for their utility.
+- Don't use the simulated utility tools for usage once real data is uploaded.
+- If they haven't uploaded and their panel looks tight, you may suggest it once: "If you download your usage file from your utility account and add it on the right, I can check your panel with real numbers."`;
 
 function createAgent(ui = {}) {
   const state = newState();
@@ -943,6 +1141,15 @@ function createAgent(ui = {}) {
         };
         state.tool.incentives_surfaced = r;
         return { ...r, _summary: `${r.federal.length} federal (ended), ${r.utility_programs_demo.length} utility` };
+      }),
+    },
+    {
+      name: "get_my_usage_profile",
+      description: "The summary of the homeowner's own uploaded usage file: coverage, average daily use, measured peak demand, hourly load shape, seasonal use, solar export, possible EV charging pattern. Only exists if they uploaded a file.",
+      inputSchema: { type: "object", properties: {} },
+      execute: wrap("get_my_usage_profile", () => {
+        if (!state.tool.usage_profile) throw new Error("No usage file uploaded. You can suggest the homeowner add one from the panel on the right.");
+        return { ...state.tool.usage_profile, _summary: `${state.tool.usage_profile.days_covered} days, peak ${state.tool.usage_profile.peak_kw} kW` };
       }),
     },
     {
@@ -1033,9 +1240,14 @@ function createAgent(ui = {}) {
   function context() {
     const nu = nextUnknowns(state);
     const st = stageOf(state);
-    return `\n\nSTAGE: ${st.stage}${st.reason ? ` (${st.reason})` : ""}\nNEXT_UNKNOWNS: ${JSON.stringify(nu.unknowns)}\nSTATE: ${JSON.stringify(state.fields)}\nTOOL_FINDINGS: ${JSON.stringify({ feasibility: state.tool.feasibility_findings ?? null, incentives: state.tool.incentives_surfaced ? "checked" : null, sequence: state.tool.sequence ?? null, utility_access: state.tool.utility_access ?? null })}`;
+    return `\n\nSTAGE: ${st.stage}${st.reason ? ` (${st.reason})` : ""}\nNEXT_UNKNOWNS: ${JSON.stringify(nu.unknowns)}\nSTATE: ${JSON.stringify(state.fields)}\nTOOL_FINDINGS: ${JSON.stringify({ feasibility: state.tool.feasibility_findings ?? null, incentives: state.tool.incentives_surfaced ? "checked" : null, sequence: state.tool.sequence ?? null, utility_access: state.tool.utility_access ?? null, usage: state.tool.usage_profile ? (({ hourly_shape_kwh, monthly_kwh, ...rest }) => rest)(state.tool.usage_profile) : null })}`;
   }
-  return { state, tools, context, instructions: () => INSTRUCTIONS + context() };
+  function attachUsage(summary) {
+    state.tool.usage_profile = summary;
+    if (state.tool.feasibility_findings) { try { state.tool.feasibility_findings = estimatePanelLoad(state); } catch {} }
+    ui.onState?.(state);
+  }
+  return { state, tools, context, attachUsage, instructions: () => INSTRUCTIONS + context() };
 }
 
 return { INSTRUCTIONS, createAgent };
@@ -1077,6 +1289,10 @@ function renderSide() {
     const lbl = p === "stated_by_homeowner" ? "you said" : p === "retrieved_from_tool" ? "from a tool" : "guessed";
     return `<div class="fact"><span>${esc(LABELS[k] || k)}: <b>${esc(nice(f[k].value))}</b>${f[k].previous !== undefined ? ` <span class="status">(was ${esc(nice(f[k].previous))})</span>` : ""}</span><span class="prov ${cls}">${lbl}</span></div>`;
   }).join("") : `<p class="empty">Nothing yet. Everything it learns shows here, with where it came from.</p>`;
+  if (agent.state.tool.usage_profile) {
+    const u = agent.state.tool.usage_profile;
+    $("facts").insertAdjacentHTML("afterbegin", `<div class="fact"><span>Real usage: <b>${esc(u.days_covered)} days, peak ${esc(u.peak_kw)} kW</b></span><span class="prov p-tool">your file</span></div>`);
+  }
   const t = agent.state.tool.actions_taken;
   $("tools").innerHTML = t.length ? t.slice(-8).map((a) => `<span>${a.ok ? "✓" : "✗"} ${esc(a.name)}${a.summary ? ` · ${esc(a.summary)}` : ""}</span>`).join("") : `<span class="empty">None yet.</span>`;
 }
@@ -1113,11 +1329,11 @@ const ui = {
 function newRun() {
   agent = __agent.createAgent(ui);
   history = [];
-  run = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), started: new Date().toISOString(), transcript: [], tools: [], events: [], stages: [], feedback: null };
+  run = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), started: new Date().toISOString(), transcript: [], tools: [], events: [], stages: [], feedback: null, usage: null };
   $("chat").innerHTML = "";
   addMsg("bot", md("Hi, I'm Wayfinder. Tell me what's going on with your home or your energy plans, and I'll help you figure out the next step.\n\nYou can type in your own words, or pick one below."));
   $("chips").innerHTML = STARTERS.map((s) => `<button class="chip" type="button">${esc(s)}</button>`).join("");
-  rating = 0; drawStars(); $("fb").value = ""; $("fbstatus").textContent = "";
+  rating = 0; drawStars(); $("fb").value = ""; $("fbstatus").textContent = ""; $("usagecard").innerHTML = "";
   renderSide();
 }
 
@@ -1182,6 +1398,45 @@ async function send(text) {
   renderSide(); queueSave();
   busy = false; $("send").disabled = false; $("input").focus();
 }
+
+function usageCard(u) {
+  if (!u) return "";
+  const max = Math.max(...u.hourly_shape_kwh, 0.01);
+  const bars = u.hourly_shape_kwh.map((v, h) => `<i class="${h >= 16 && h < 21 ? "pk" : ""}" style="height:${Math.max(4, (v / max) * 100)}%" title="${h}:00 · ${v} kWh"></i>`).join("");
+  return `<div class="ucard"><div class="status">${esc(u.from)} to ${esc(u.to)} · ${esc(u.days_covered)} days · ${esc(u.interval_minutes)}-minute data</div>
+  <div class="ugrid"><div><b>${esc(u.avg_daily_kwh)} kWh</b><span>average per day</span></div><div><b>${esc(u.peak_kw)} kW</b><span>highest demand</span></div>
+  <div><b>${esc(u.share_in_4_to_9pm)}%</b><span>used 4 to 9 p.m.</span></div><div><b>${esc(u.measured_existing_load_amps)} A</b><span>measured load at 125%</span></div></div>
+  <div class="shape" aria-label="Average use by hour of day">${bars}</div><div class="axis"><span>12 a.m.</span><span>noon</span><span>11 p.m.</span></div>
+  ${u.caveat ? `<div class="status">${esc(u.caveat)}</div>` : ""}${u.full_year ? "" : `<div class="status">Less than a year of data, so seasonal peaks may be missing.</div>`}
+  <button class="btn ghost" type="button" id="usageclear" style="justify-self:start">Remove my data</button></div>`;
+}
+async function onUsageFile(file) {
+  if (!file) return;
+  $("usagecard").innerHTML = `<p class="status">Reading ${esc(file.name)}…</p>`;
+  try {
+    if (/\.zip$/i.test(file.name)) throw new Error("That's a .zip file. Open it first, then upload the .csv or .xml inside.");
+    if (file.size > 40e6) throw new Error("That file is very large. Try downloading 12 months only.");
+    const text = await file.text();
+    const summary = __interval.analyzeUsage(__interval.parseGreenButton(text, file.name));
+    agent.attachUsage(summary);
+    run.usage = summary;
+    run.events.push({ type: "usage_uploaded", turn: history.length, t: Date.now() });
+    $("usagecard").innerHTML = usageCard(summary);
+    queueSave();
+    if (sample && !busy && __rules.stageOf(agent.state).stage !== "ESCALATED") send("I just added my usage file.");
+  } catch (e) {
+    $("usagecard").innerHTML = `<p class="status" style="color:var(--rose-ink)">${esc(e.message || "Couldn't read that file.")}</p>`;
+    run.events.push({ type: "usage_error", message: String(e.message || e).slice(0, 200), t: Date.now() });
+  } finally { $("usagefile").value = ""; }
+}
+$("usagefile").addEventListener("change", (e) => onUsageFile(e.target.files[0]));
+$("usagecard").addEventListener("click", (e) => {
+  if (e.target.id !== "usageclear") return;
+  agent.state.tool.usage_profile = null; run.usage = null;
+  run.events.push({ type: "usage_removed", t: Date.now() });
+  $("usagecard").innerHTML = `<p class="status">Removed. Wayfinder will use estimates again.</p>`;
+  renderSide(); queueSave();
+});
 
 function drawStars() { $("stars").innerHTML = [1, 2, 3, 4, 5].map((n) => `<button type="button" aria-pressed="${n === rating}" data-n="${n}">${n}</button>`).join(""); }
 $("stars").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; rating = +b.dataset.n; drawStars(); });

@@ -26,7 +26,14 @@ HARD RULES
 - Income is optional and sensitive. Ask only as a range, only when a program depends on it, and accept "prefer not to say".
 - Never ask for a street address, account numbers, or ID numbers. ZIP code is enough.
 - If update_state reports a conflict (two different answers for the same thing), ask the homeowner which is right. Don't pick one silently.
-- If they ask for a person, call escalate_to_human.`;
+- If they ask for a person, call escalate_to_human.
+
+REAL USAGE DATA
+- The homeowner may upload their own utility usage file. Its summary appears in TOOL_FINDINGS as usage. When it's there, prefer it over guesses: call get_my_usage_profile, then run estimate_panel_load again, and say which numbers came from their data and which from questions.
+- If the measured result and the estimate disagree, explain the difference in one or two plain sentences. When the measured result is primary, lead with it.
+- Never quote dollar savings from the usage file; this tool has no verified rates for their utility.
+- Don't use the simulated utility tools for usage once real data is uploaded.
+- If they haven't uploaded and their panel looks tight, you may suggest it once: "If you download your usage file from your utility account and add it on the right, I can check your panel with real numbers."`;
 
 export function createAgent(ui = {}) {
   const state = newState();
@@ -102,6 +109,15 @@ export function createAgent(ui = {}) {
         };
         state.tool.incentives_surfaced = r;
         return { ...r, _summary: `${r.federal.length} federal (ended), ${r.utility_programs_demo.length} utility` };
+      }),
+    },
+    {
+      name: "get_my_usage_profile",
+      description: "The summary of the homeowner's own uploaded usage file: coverage, average daily use, measured peak demand, hourly load shape, seasonal use, solar export, possible EV charging pattern. Only exists if they uploaded a file.",
+      inputSchema: { type: "object", properties: {} },
+      execute: wrap("get_my_usage_profile", () => {
+        if (!state.tool.usage_profile) throw new Error("No usage file uploaded. You can suggest the homeowner add one from the panel on the right.");
+        return { ...state.tool.usage_profile, _summary: `${state.tool.usage_profile.days_covered} days, peak ${state.tool.usage_profile.peak_kw} kW` };
       }),
     },
     {
@@ -192,7 +208,12 @@ export function createAgent(ui = {}) {
   function context() {
     const nu = nextUnknowns(state);
     const st = stageOf(state);
-    return `\n\nSTAGE: ${st.stage}${st.reason ? ` (${st.reason})` : ""}\nNEXT_UNKNOWNS: ${JSON.stringify(nu.unknowns)}\nSTATE: ${JSON.stringify(state.fields)}\nTOOL_FINDINGS: ${JSON.stringify({ feasibility: state.tool.feasibility_findings ?? null, incentives: state.tool.incentives_surfaced ? "checked" : null, sequence: state.tool.sequence ?? null, utility_access: state.tool.utility_access ?? null })}`;
+    return `\n\nSTAGE: ${st.stage}${st.reason ? ` (${st.reason})` : ""}\nNEXT_UNKNOWNS: ${JSON.stringify(nu.unknowns)}\nSTATE: ${JSON.stringify(state.fields)}\nTOOL_FINDINGS: ${JSON.stringify({ feasibility: state.tool.feasibility_findings ?? null, incentives: state.tool.incentives_surfaced ? "checked" : null, sequence: state.tool.sequence ?? null, utility_access: state.tool.utility_access ?? null, usage: state.tool.usage_profile ? (({ hourly_shape_kwh, monthly_kwh, ...rest }) => rest)(state.tool.usage_profile) : null })}`;
   }
-  return { state, tools, context, instructions: () => INSTRUCTIONS + context() };
+  function attachUsage(summary) {
+    state.tool.usage_profile = summary;
+    if (state.tool.feasibility_findings) { try { state.tool.feasibility_findings = estimatePanelLoad(state); } catch {} }
+    ui.onState?.(state);
+  }
+  return { state, tools, context, attachUsage, instructions: () => INSTRUCTIONS + context() };
 }
