@@ -84,6 +84,8 @@ aside h2{font-size:20px;margin-bottom:8px}
 .photopick input[type=file],.addbar input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
 .addbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px}
 .addbar .status{font-size:13px;color:var(--soft);flex:1 1 220px}
+.attach{display:inline-flex;align-items:center;justify-content:center;width:46px;min-width:46px;height:46px;border:1px solid var(--line);border-radius:12px;color:var(--soft);cursor:pointer;align-self:flex-end}
+.attach:hover,.attach:focus-within{color:var(--ultra);border-color:var(--ultra)}
 .app.dragging .main{outline:3px dashed var(--ultra);outline-offset:-6px}
 .tools{font-size:13px;color:var(--soft);display:grid;gap:3px}
 .usage{display:grid;gap:8px;font-size:14px}
@@ -126,7 +128,9 @@ aside h2{font-size:20px;margin-bottom:8px}
     <div class="chips" id="chips"></div>
     <form class="composer" id="composer">
       <label for="input" style="position:absolute;left:-9999px">Message Wayfinder</label>
-      <textarea id="input" rows="1" placeholder="Tell Wayfinder what's going on…" disabled></textarea>
+      <label class="attach" for="chatfile" title="Attach a photo or usage file" aria-label="Attach a photo or usage file"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.4 11.1l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg></label>
+      <input type="file" id="chatfile" accept="image/*,.csv,.xml,.zip,text/csv,text/xml,application/xml" multiple style="position:absolute;width:1px;height:1px;opacity:0">
+      <textarea id="input" rows="1" placeholder="Type, paste or drop a photo or usage file…" disabled></textarea>
       <button class="btn" id="send" type="submit" disabled>Send</button>
     </form>
   </section>
@@ -2025,6 +2029,20 @@ function routeFiles(files) {
   if (imgs.length) onPhotos(imgs);
 }
 $("anyfile").addEventListener("change", (e) => { routeFiles([...e.target.files]); e.target.value = ""; });
+$("chatfile").addEventListener("change", (e) => { routeFiles([...e.target.files]); e.target.value = ""; });
+// Paste a screenshot or copied file anywhere on the page (text pastes normally).
+document.addEventListener("paste", (e) => {
+  const files = [...(e.clipboardData?.files || [])];
+  if (!files.length) {
+    for (const it of e.clipboardData?.items || []) if (it.kind === "file") { const f = it.getAsFile(); if (f) files.push(f); }
+  }
+  if (!files.length) return;
+  e.preventDefault();
+  routeFiles(files.map((f, i) => (f.name && f.name !== "image.png" ? f : new File([f], `pasted-${Date.now()}-${i}.${(f.type.split("/")[1] || "png").replace("jpeg", "jpg")}`, { type: f.type || "image/png" }))));
+});
+// Keep the browser from opening a dropped file if it lands outside the drop area.
+window.addEventListener("dragover", (e) => e.preventDefault());
+window.addEventListener("drop", (e) => { if (!e.defaultPrevented) e.preventDefault(); });
 {
   const app = document.querySelector(".app");
   app.addEventListener("dragover", (e) => { e.preventDefault(); app.classList.add("dragging"); });
