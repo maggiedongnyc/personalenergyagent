@@ -75,7 +75,10 @@ aside h2{font-size:20px;margin-bottom:8px}
 .pfacts label{display:flex;gap:8px;align-items:flex-start;cursor:pointer}
 .pfacts input{margin-top:5px;width:18px;height:18px;accent-color:var(--ultra)}
 .photopick{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-.photopick input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
+.photopick input[type=file],.addbar input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
+.addbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px}
+.addbar .status{font-size:13px;color:var(--soft);flex:1 1 220px}
+.app.dragging .main{outline:3px dashed var(--ultra);outline-offset:-6px}
 .tools{font-size:13px;color:var(--soft);display:grid;gap:3px}
 .usage{display:grid;gap:8px;font-size:14px}
 .usage details{font-size:13.5px}.usage summary{cursor:pointer;color:var(--ultra)}
@@ -110,7 +113,8 @@ aside h2{font-size:20px;margin-bottom:8px}
     <header>
       <h1>Wayfinder</h1>
       <p>A personal agent for home energy projects: an EV, a dead furnace, a new house, high bills.</p>
-      <div class="note"><b>Test version.</b> Your conversation is saved so it can be improved. Please don't share your street address, account numbers or anything private. Utility data here is simulated.</div>
+      <div class="note"><b>Test version.</b> Your session is saved so it can be improved. Don't type your street address or account numbers. Utility actions here are simulated.</div>
+      <div class="addbar"><label class="btn" for="anyfile">Add your data</label><input type="file" id="anyfile" accept="image/*,.csv,.xml,.zip,text/csv,text/xml,application/xml" multiple><span class="status">A bill photo, an equipment label, or your usage file (.csv or .xml). You can also drop files here. Wayfinder reviews it right away.</span></div>
     </header>
     <div class="chat" id="chat" aria-live="polite"></div>
     <div class="chips" id="chips"></div>
@@ -1326,6 +1330,12 @@ CONTRACTORS
 - Before that stage, don't suggest contractors; say what's left first.
 - Never name, rank or recommend specific companies. Suggest getting 3 quotes and checking the license themselves.
 
+WHEN NEW DATA ARRIVES (photos or a usage file)
+- Review it yourself without waiting to be asked. Run the tools that use it first (get_my_usage_profile, estimate_panel_load, check_incentives as relevant).
+- Reply with at most 3 findings in plain words, most useful first, each one sentence. Explain what it means for them, not how the grid works.
+- End with exactly one recommendation, phrased as a yes/no decision: "Want me to …?" The homeowner decides. You never switch a rate plan, enroll them, or spend money on your own.
+- If the data shows nothing worth acting on, say so plainly. Don't invent a recommendation.
+
 PHOTOS
 - Facts with provenance "read_from_photo" were read from the homeowner's own bill or equipment-label photos and confirmed by them. Treat them like stated facts and never ask for them again.
 - "inferred" equipment ages were decoded from a serial number. Mention once that they're estimates.
@@ -1677,7 +1687,7 @@ function save() {
   return saving;
 }
 
-async function send(text) {
+async function send(text, opts = {}) {
   if (busy || !text.trim()) return;
   if (!sample) { addMsg("bot", md("The agent only runs when this page is open on claude.ai and you're signed in.")); return; }
   const st = __rules.stageOf(agent.state).stage;
@@ -1698,6 +1708,7 @@ async function send(text) {
     const reply = (res.text || "").trim() || "(No reply.)";
     bubble.classList.remove("thinking"); bubble.innerHTML = md(reply);
     history.push({ role: "assistant", content: reply });
+    if (opts.review) $("chips").innerHTML = ["Yes, do that", "Not now", "Tell me more"].map((c) => `<button class="chip" type="button">${esc(c)}</button>`).join("");
     run.transcript.push({ role: "assistant", text: reply.slice(0, 4000), t: Date.now() });
   } catch (e) {
     bubble.classList.remove("thinking");
@@ -1734,10 +1745,12 @@ async function onUsageFile(file) {
     run.usage = summary;
     run.events.push({ type: "usage_uploaded", turn: history.length, t: Date.now() });
     $("usagecard").innerHTML = usageCard(summary);
+    addEl(`<div class="card photo"><h3>Usage file added</h3>${usageCard(summary).replace(/<button[^>]*usageclear[^>]*>.*?<\/button>/, "")}</div>`);
     queueSave();
-    if (sample && !busy && __rules.stageOf(agent.state).stage !== "ESCALATED") send("I just added my usage file.");
+    if (sample && !busy && __rules.stageOf(agent.state).stage !== "ESCALATED") send("I just added my usage file. Review it and tell me what you found.", { review: true });
   } catch (e) {
     $("usagecard").innerHTML = `<p class="status" style="color:var(--rose-ink)">${esc(e.message || "Couldn't read that file.")}</p>`;
+    addMsg("bot", md(e.message || "I couldn't read that file. Upload the .csv or .xml from your utility's Download My Data page."));
     run.events.push({ type: "usage_error", message: String(e.message || e).slice(0, 200), t: Date.now() });
   } finally { $("usagefile").value = ""; }
 }
@@ -1753,8 +1766,21 @@ $("usagecard").addEventListener("click", (e) => {
 // ---------------------------------------------------------------- photo intake
 let intakeStart = null;
 function photoPrompt() {
-  const el = addEl(`<div class="card photo"><h3>Fastest start: two photos</h3><p class="small">Snap your latest energy bill and the label on your water heater or furnace. I'll read them and show you what I found before I keep anything.</p><div class="photopick"><label class="btn" for="photofile2">Add photos</label><input type="file" id="photofile2" accept="image/*" multiple><span class="small">or just type below</span></div></div>`);
-  el.querySelector("input").addEventListener("change", (e) => { onPhotos([...e.target.files]); e.target.value = ""; });
+  const el = addEl(`<div class="card photo"><h3>Fastest start: give me your data</h3><p class="small">A photo of your bill, the label on your water heater or furnace, or the usage file from your utility account. I'll review it and tell you what I found. Nothing is kept until you approve it.</p><div class="photopick"><label class="btn" for="photofile2">Add your data</label><input type="file" id="photofile2" accept="image/*,.csv,.xml,.zip,text/csv,text/xml,application/xml" multiple><span class="small">or just type below</span></div></div>`);
+  el.querySelector("input").addEventListener("change", (e) => { routeFiles([...e.target.files]); e.target.value = ""; });
+}
+function routeFiles(files) {
+  const imgs = files.filter((f) => /^image\//.test(f.type) || /\.(jpe?g|png|heic|heif|webp)$/i.test(f.name));
+  const data = files.filter((f) => !imgs.includes(f));
+  if (data.length) onUsageFile(data[0]);
+  if (imgs.length) onPhotos(imgs);
+}
+$("anyfile").addEventListener("change", (e) => { routeFiles([...e.target.files]); e.target.value = ""; });
+{
+  const app = document.querySelector(".app");
+  app.addEventListener("dragover", (e) => { e.preventDefault(); app.classList.add("dragging"); });
+  app.addEventListener("dragleave", (e) => { if (e.target === app || !app.contains(e.relatedTarget)) app.classList.remove("dragging"); });
+  app.addEventListener("drop", (e) => { e.preventDefault(); app.classList.remove("dragging"); routeFiles([...(e.dataTransfer?.files || [])]); });
 }
 async function prepImage(file) {
   let bmp;
@@ -1820,7 +1846,7 @@ function renderReadings(card, readings) {
     run.events.push({ type: "intake_done", seconds, kept: r.applied, rejected: boxes.filter((b) => !b.checked).map((b) => all[+b.dataset.i].field), t: Date.now() });
     intakeStart = null;
     renderSide(); queueSave();
-    if (r.applied.length && !busy && __rules.stageOf(agent.state).stage !== "ESCALATED") send("I just added photos of my bill and equipment.");
+    if (r.applied.length && !busy && __rules.stageOf(agent.state).stage !== "ESCALATED") send("I just added photos of my bill and equipment. Review what you now know and tell me what you found.", { review: true });
   });
 }
 $("photofile").addEventListener("change", (e) => { onPhotos([...e.target.files]); e.target.value = ""; });
