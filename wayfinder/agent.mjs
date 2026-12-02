@@ -1,7 +1,7 @@
 // Wayfinder agent: instructions + tools. Model-agnostic: `createAgent` takes UI hooks and
 // returns { instructions(), tools, state }. The page passes tools to Claude via `sample`;
 // a Claude Code eval harness can reuse the same file.
-import { newState, applyUpdates, stageOf, nextUnknowns, estimatePanelLoad, federalCredits, LAST_VERIFIED, safetyCheck } from "./rules.mjs";
+import { newState, applyUpdates, stageOf, nextUnknowns, estimatePanelLoad, federalCredits, LAST_VERIFIED, safetyCheck, contractorKit } from "./rules.mjs";
 import { requestConsent, getUsageSummary, getEnrollments, compareRatePlans, checkProgramConflicts, draftApplication, listRatePlans, PROGRAMS, SCOPES } from "../core.mjs";
 
 export const INSTRUCTIONS = `You are Wayfinder, a personal agent that helps a homeowner with a home-energy project or life event: buying an EV, a furnace that died, a new house, high bills, or just curiosity. You work for the homeowner, not for a utility or contractor.
@@ -27,6 +27,11 @@ HARD RULES
 - Never ask for a street address, account numbers, or ID numbers. ZIP code is enough.
 - If update_state reports a conflict (two different answers for the same thing), ask the homeowner which is right. Don't pick one silently.
 - If they ask for a person, call escalate_to_human.
+
+CONTRACTORS
+- When STAGE is READY_TO_ACT (or it's an emergency replacement) and they want to move forward, call prepare_contractor_kit. It shows a card with directories, a license check and a drafted quote request they can copy.
+- Before that stage, don't suggest contractors; say what's left first.
+- Never name, rank or recommend specific companies. Suggest getting 3 quotes and checking the license themselves.
 
 REAL USAGE DATA
 - The homeowner may upload their own utility usage file. Its summary appears in TOOL_FINDINGS as usage. When it's there, prefer it over guesses: call get_my_usage_profile, then run estimate_panel_load again, and say which numbers came from their data and which from questions.
@@ -179,6 +184,17 @@ export function createAgent(ui = {}) {
         const d = unwrap(draftApplication({ consent_token: token, application_type, fields }));
         ui.onDraft?.(d);
         return d;
+      }),
+    },
+    {
+      name: "prepare_contractor_kit",
+      description: "Only when the project is READY_TO_ACT (or an emergency replacement): build the hand-off kit for getting quotes: official directory and license-check links, the license type to look for, questions to ask, and a drafted quote request filled with the home's details. Refused earlier.",
+      inputSchema: { type: "object", properties: {} },
+      execute: wrap("prepare_contractor_kit", () => {
+        const k = contractorKit(state);
+        state.tool.contractor_kit = { prepared_at: new Date().toISOString() };
+        ui.onKit?.(k);
+        return { ...k, quote_request: "(shown to the homeowner in a card with a Copy button)", _summary: `${k.trades.length} trade(s), ${k.links.length} links` };
       }),
     },
     {

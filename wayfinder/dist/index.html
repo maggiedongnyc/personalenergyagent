@@ -83,6 +83,9 @@ aside h2{font-size:20px;margin-bottom:8px}
 .shape i{display:block;background:var(--ultra);border-radius:2px 2px 0 0;opacity:.75}
 .shape i.pk{background:var(--amber-ink)}
 .axis{display:flex;justify-content:space-between;font-size:11px;color:var(--soft)}
+.kit a{color:var(--ultra);font-weight:500}
+.kit li{margin:4px 0}
+.kit textarea{width:100%;min-height:180px;font:14px/1.45 Outfit,sans-serif;margin-top:6px}
 .feedback{display:grid;gap:8px}
 .stars{display:flex;gap:6px}
 .stars button{width:40px;height:40px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:600 15px Outfit,sans-serif;cursor:pointer}
@@ -879,7 +882,67 @@ function federalCredits(measures) {
 const SAFE_FIELDS_FOR_LOG = Object.keys(FIELDS).filter((k) => k !== "zip");
 
 
-return { STAGES, TERMINAL, FIELDS, newState, applyUpdates, safetyCheck, stageOf, nextUnknowns, estimatePanelLoad, FEDERAL, LAST_VERIFIED, federalCredits, SAFE_FIELDS_FOR_LOG, TOOL_FIELDS };
+// ---------------------------------------------------------------- contractor hand-off kit (verified links, Dec 2026)
+const CONTRACTOR_LINKS_CA = [
+  { label: "Find rebate-program contractors near you (The Switch Is On)", url: "https://www.switchison.org/contractor-finder", why: "Statewide directory of contractors enrolled in electrification rebate programs; filter by service and ZIP" },
+  { label: "Find licensed contractors by ZIP (CSLB)", url: "https://www.cslb.ca.gov/OnlineServices/CheckLicenseII/ZipCodeSearch.aspx", why: "California's official list of licensed contractors" },
+  { label: "Check a contractor's license (CSLB)", url: "https://www.cslb.ca.gov/OnlineServices/CheckLicenseII/CheckLicense.aspx", why: "Confirm the license is active and see complaints before you sign" },
+  { label: "How to compare quotes (The Switch Is On)", url: "https://www.switchison.org/learn/articles/best-heat-pump-contractors-how-to-hire-and-compare-quotes", why: "A checklist for comparing quotes beyond price" },
+];
+const TRADE = {
+  hpwh: { trade: "plumber", license: "C-36 Plumbing", item: "a heat pump water heater" },
+  heat_pump: { trade: "HVAC contractor", license: "C-20 HVAC", item: "a heat pump for heating and cooling" },
+  evse: { trade: "electrician", license: "C-10 Electrical", item: "a Level 2 EV charger" },
+  panel: { trade: "electrician", license: "C-10 Electrical", item: "an electrical panel or service upgrade" },
+  induction: { trade: "electrician", license: "C-10 Electrical", item: "a 240 V circuit for an induction range" },
+  heat_pump_dryer: { trade: "electrician", license: "C-10 Electrical", item: "a heat pump dryer circuit, if needed" },
+  replace_like_for_like: { trade: "plumber or HVAC contractor", license: "C-36 Plumbing or C-20 HVAC", item: "a replacement for the failed unit" },
+};
+const LABEL = { gas: "gas", electric_resistance: "electric resistance", heat_pump: "heat pump", propane: "propane", electric: "electric", induction: "induction", none: "none" };
+
+function contractorKit(state) {
+  const st = stageOf(state);
+  const emergency = v(state, "urgency") === "emergency";
+  if (!(st.stage === "READY_TO_ACT" || (emergency && st.stage !== "ESCALATED")))
+    throw new Error(`Not yet: the project is at ${st.stage}. Finish the earlier steps (panel check, money, order) before contacting contractors.`);
+  const measures = (v(state, "intended_measures") || []).filter((m) => TRADE[m]);
+  const zip = v(state, "zip") || "";
+  const inCA = /^9[0-6]\d{3}$/.test(zip);
+  const trades = [...new Map(measures.map((m) => [TRADE[m].license, TRADE[m]])).values()];
+  const pf = state.tool.feasibility_findings;
+  const lines = [];
+  lines.push(`Hi, I'm looking for a quote to install ${measures.map((m) => TRADE[m].item).join(" and ") || "home electrification work"} at my home in ${zip || "[ZIP]"}.`, "", "About the home:");
+  const add = (label, f, fmt = (x) => x) => { const val = v(state, f); if (val !== undefined && val !== "unknown") lines.push(`- ${label}: ${fmt(val)}`); };
+  add("Type", "home_type", (x) => String(x).replace(/_/g, " "));
+  add("Year built", "year_built"); add("Size", "sqft", (x) => `about ${x} sq ft`);
+  add("Electrical panel", "panel_amperage", (x) => `${x} A`);
+  add("Current heating", "heating_fuel", (x) => LABEL[x] || x); add("Current water heater", "water_heater_fuel", (x) => LABEL[x] || x);
+  add("Current cooking", "cooking_fuel", (x) => LABEL[x] || x); add("Current dryer", "dryer_fuel", (x) => LABEL[x] || x);
+  if (pf?.measured) lines.push(`- Measured peak load from 12 months of utility data: about ${pf.measured.existing_load_amps} A (125% of peak); estimated headroom after this project: ${pf.measured.headroom_amps} A`);
+  else if (pf) lines.push(`- Rough panel estimate (not measured): about ${pf.headroom_after_plan_amps} A of headroom after this project`);
+  if (pf?.substitutions?.length && pf.fits_with_substitutions) lines.push(`- I'm open to options that avoid a panel upgrade, such as ${pf.substitutions[0].change.toLowerCase()}`);
+  if (emergency) lines.push("- Timing: urgent, the current unit has failed");
+  lines.push("", "Could you include:", "- An itemized quote (equipment model, labor, permit, any electrical work)", "- Whether you'll pull the permit and schedule the inspection", "- Which rebates you're enrolled in and whether you file the paperwork", "- Your license number and earliest install date", "", "Thank you!");
+  return {
+    trades: trades.map((t) => ({ who: t.trade, license_class: t.license })),
+    links: inCA ? CONTRACTOR_LINKS_CA : [],
+    outside_california: !inCA,
+    questions: [
+      "Is your license active, and are you insured? (Check the number yourself on the license site.)",
+      "Will you pull the permit and handle the inspection?",
+      "Are you enrolled in the rebate programs I qualify for, and will you file the paperwork?",
+      "What exact model and size do you recommend, and why?",
+      "Is any electrical work needed, and is it in the quote?",
+    ],
+    deposit_rule: inCA ? "In California, a home-improvement down payment can't be more than $1,000 or 10% of the price, whichever is less." : null,
+    quote_request: lines.join("\n"),
+    get_quotes_from: 3,
+    rule: "Wayfinder doesn't rank or recommend specific companies.",
+    last_verified: "2026-12-02",
+  };
+}
+
+return { STAGES, TERMINAL, FIELDS, newState, applyUpdates, safetyCheck, stageOf, nextUnknowns, estimatePanelLoad, FEDERAL, LAST_VERIFIED, federalCredits, SAFE_FIELDS_FOR_LOG, CONTRACTOR_LINKS_CA, contractorKit, TOOL_FIELDS };
 })();
 const __interval = (() => {
 // Green Button usage files -> a privacy-safe summary. Runs entirely in the browser.
@@ -1033,7 +1096,7 @@ const __agent = (() => {
 // Wayfinder agent: instructions + tools. Model-agnostic: `createAgent` takes UI hooks and
 // returns { instructions(), tools, state }. The page passes tools to Claude via `sample`;
 // a Claude Code eval harness can reuse the same file.
-const { newState, applyUpdates, stageOf, nextUnknowns, estimatePanelLoad, federalCredits, LAST_VERIFIED, safetyCheck } = __rules;
+const { newState, applyUpdates, stageOf, nextUnknowns, estimatePanelLoad, federalCredits, LAST_VERIFIED, safetyCheck, contractorKit } = __rules;
 const { requestConsent, getUsageSummary, getEnrollments, compareRatePlans, checkProgramConflicts, draftApplication, listRatePlans, PROGRAMS, SCOPES } = __core;
 
 const INSTRUCTIONS = `You are Wayfinder, a personal agent that helps a homeowner with a home-energy project or life event: buying an EV, a furnace that died, a new house, high bills, or just curiosity. You work for the homeowner, not for a utility or contractor.
@@ -1059,6 +1122,11 @@ HARD RULES
 - Never ask for a street address, account numbers, or ID numbers. ZIP code is enough.
 - If update_state reports a conflict (two different answers for the same thing), ask the homeowner which is right. Don't pick one silently.
 - If they ask for a person, call escalate_to_human.
+
+CONTRACTORS
+- When STAGE is READY_TO_ACT (or it's an emergency replacement) and they want to move forward, call prepare_contractor_kit. It shows a card with directories, a license check and a drafted quote request they can copy.
+- Before that stage, don't suggest contractors; say what's left first.
+- Never name, rank or recommend specific companies. Suggest getting 3 quotes and checking the license themselves.
 
 REAL USAGE DATA
 - The homeowner may upload their own utility usage file. Its summary appears in TOOL_FINDINGS as usage. When it's there, prefer it over guesses: call get_my_usage_profile, then run estimate_panel_load again, and say which numbers came from their data and which from questions.
@@ -1214,6 +1282,17 @@ function createAgent(ui = {}) {
       }),
     },
     {
+      name: "prepare_contractor_kit",
+      description: "Only when the project is READY_TO_ACT (or an emergency replacement): build the hand-off kit for getting quotes: official directory and license-check links, the license type to look for, questions to ask, and a drafted quote request filled with the home's details. Refused earlier.",
+      inputSchema: { type: "object", properties: {} },
+      execute: wrap("prepare_contractor_kit", () => {
+        const k = contractorKit(state);
+        state.tool.contractor_kit = { prepared_at: new Date().toISOString() };
+        ui.onKit?.(k);
+        return { ...k, quote_request: "(shown to the homeowner in a card with a Copy button)", _summary: `${k.trades.length} trade(s), ${k.links.length} links` };
+      }),
+    },
+    {
       name: "set_sequence",
       description: "Record the order to do the measures in, with a one-sentence reason (panel headroom, budget, urgency).",
       inputSchema: { type: "object", properties: { order: { type: "array", items: { type: "string" } }, rationale: { type: "string" } }, required: ["order", "rationale"] },
@@ -1319,6 +1398,27 @@ const ui = {
   onDraft(d) {
     const el = addEl(`<div class="card util"><span class="badge">Example Utility · simulated</span><h3>Draft ready: ${esc(d.application)}</h3><ul>${Object.entries(d.prefilled).map(([k, v]) => `<li>${esc(k.replace(/_/g, " "))}: ${esc(nice(v))}</li>`).join("")}</ul>${d.verified_by_utility.length ? `<p class="small">Already verified by the utility: ${esc(d.verified_by_utility.map((x) => x.proof.replace(/_/g, " ")).join(", "))}</p>` : ""}<button class="btn">Review and confirm in the utility app</button></div>`);
     el.querySelector("button").addEventListener("click", (e) => { e.target.disabled = true; e.target.textContent = "Confirmed by you (simulated)"; run.events.push({ type: "draft_confirmed", t: Date.now() }); queueSave(); });
+  },
+  onKit(k) {
+    const links = k.links.length ? `<p class="small" style="margin:8px 0 2px"><b>Where to look</b></p><ul>${k.links.map((l) => `<li><a href="${esc(l.url)}" target="_blank" rel="noopener" data-kit="${esc(l.label)}">${esc(l.label)}</a><br><span class="small">${esc(l.why)}</span></li>`).join("")}</ul>` : `<p class="small">Outside California: search your state's contractor license board, and ask local rebate programs for their enrolled contractors.</p>`;
+    const el = addEl(`<div class="card kit"><h3>Get ${esc(k.get_quotes_from)} quotes</h3>
+      <p class="small">Look for: ${esc(k.trades.map((t) => `${t.who} (${t.license_class} license)`).join(", ") || "a licensed contractor")}</p>${links}
+      <p class="small" style="margin:8px 0 2px"><b>Ask each one</b></p><ul>${k.questions.map((q) => `<li>${esc(q)}</li>`).join("")}</ul>
+      ${k.deposit_rule ? `<p class="small">${esc(k.deposit_rule)}</p>` : ""}
+      <p class="small" style="margin:8px 0 2px"><b>Your quote request, ready to send</b></p>
+      <textarea readonly aria-label="Drafted quote request">${esc(k.quote_request)}</textarea>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px"><button class="btn" type="button" data-copy>Copy request</button><span class="small" data-copied></span></div>
+      <p class="small" style="margin-top:8px">${esc(k.rule)} Links checked ${esc(k.last_verified)}.</p></div>`);
+    run.events.push({ type: "kit_prepared", t: Date.now() });
+    el.addEventListener("click", async (e) => {
+      const a = e.target.closest("a[data-kit]");
+      if (a) { run.events.push({ type: "kit_link", label: a.dataset.kit, t: Date.now() }); queueSave(); return; }
+      if (!e.target.closest("[data-copy]")) return;
+      const txt = el.querySelector("textarea");
+      try { await navigator.clipboard.writeText(txt.value); el.querySelector("[data-copied]").textContent = "Copied."; }
+      catch { txt.focus(); txt.select(); el.querySelector("[data-copied]").textContent = "Select all and copy."; }
+      run.events.push({ type: "kit_copied", t: Date.now() }); queueSave();
+    });
   },
   onEscalate({ reason, summary, state }) {
     addEl(`<div class="card esc"><h3>Handing you to a person</h3><p class="small">${esc(reason)}</p><p style="margin:6px 0">${esc(summary)}</p><p class="small">They'd start with everything above (${Object.keys(state).length} facts, each marked with where it came from), so you don't repeat yourself. In this test, the session ends here. Please leave feedback on the right.</p></div>`);

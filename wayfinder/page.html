@@ -83,6 +83,9 @@ aside h2{font-size:20px;margin-bottom:8px}
 .shape i{display:block;background:var(--ultra);border-radius:2px 2px 0 0;opacity:.75}
 .shape i.pk{background:var(--amber-ink)}
 .axis{display:flex;justify-content:space-between;font-size:11px;color:var(--soft)}
+.kit a{color:var(--ultra);font-weight:500}
+.kit li{margin:4px 0}
+.kit textarea{width:100%;min-height:180px;font:14px/1.45 Outfit,sans-serif;margin-top:6px}
 .feedback{display:grid;gap:8px}
 .stars{display:flex;gap:6px}
 .stars button{width:40px;height:40px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:600 15px Outfit,sans-serif;cursor:pointer}
@@ -213,6 +216,27 @@ const ui = {
   onDraft(d) {
     const el = addEl(`<div class="card util"><span class="badge">Example Utility · simulated</span><h3>Draft ready: ${esc(d.application)}</h3><ul>${Object.entries(d.prefilled).map(([k, v]) => `<li>${esc(k.replace(/_/g, " "))}: ${esc(nice(v))}</li>`).join("")}</ul>${d.verified_by_utility.length ? `<p class="small">Already verified by the utility: ${esc(d.verified_by_utility.map((x) => x.proof.replace(/_/g, " ")).join(", "))}</p>` : ""}<button class="btn">Review and confirm in the utility app</button></div>`);
     el.querySelector("button").addEventListener("click", (e) => { e.target.disabled = true; e.target.textContent = "Confirmed by you (simulated)"; run.events.push({ type: "draft_confirmed", t: Date.now() }); queueSave(); });
+  },
+  onKit(k) {
+    const links = k.links.length ? `<p class="small" style="margin:8px 0 2px"><b>Where to look</b></p><ul>${k.links.map((l) => `<li><a href="${esc(l.url)}" target="_blank" rel="noopener" data-kit="${esc(l.label)}">${esc(l.label)}</a><br><span class="small">${esc(l.why)}</span></li>`).join("")}</ul>` : `<p class="small">Outside California: search your state's contractor license board, and ask local rebate programs for their enrolled contractors.</p>`;
+    const el = addEl(`<div class="card kit"><h3>Get ${esc(k.get_quotes_from)} quotes</h3>
+      <p class="small">Look for: ${esc(k.trades.map((t) => `${t.who} (${t.license_class} license)`).join(", ") || "a licensed contractor")}</p>${links}
+      <p class="small" style="margin:8px 0 2px"><b>Ask each one</b></p><ul>${k.questions.map((q) => `<li>${esc(q)}</li>`).join("")}</ul>
+      ${k.deposit_rule ? `<p class="small">${esc(k.deposit_rule)}</p>` : ""}
+      <p class="small" style="margin:8px 0 2px"><b>Your quote request, ready to send</b></p>
+      <textarea readonly aria-label="Drafted quote request">${esc(k.quote_request)}</textarea>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px"><button class="btn" type="button" data-copy>Copy request</button><span class="small" data-copied></span></div>
+      <p class="small" style="margin-top:8px">${esc(k.rule)} Links checked ${esc(k.last_verified)}.</p></div>`);
+    run.events.push({ type: "kit_prepared", t: Date.now() });
+    el.addEventListener("click", async (e) => {
+      const a = e.target.closest("a[data-kit]");
+      if (a) { run.events.push({ type: "kit_link", label: a.dataset.kit, t: Date.now() }); queueSave(); return; }
+      if (!e.target.closest("[data-copy]")) return;
+      const txt = el.querySelector("textarea");
+      try { await navigator.clipboard.writeText(txt.value); el.querySelector("[data-copied]").textContent = "Copied."; }
+      catch { txt.focus(); txt.select(); el.querySelector("[data-copied]").textContent = "Select all and copy."; }
+      run.events.push({ type: "kit_copied", t: Date.now() }); queueSave();
+    });
   },
   onEscalate({ reason, summary, state }) {
     addEl(`<div class="card esc"><h3>Handing you to a person</h3><p class="small">${esc(reason)}</p><p style="margin:6px 0">${esc(summary)}</p><p class="small">They'd start with everything above (${Object.keys(state).length} facts, each marked with where it came from), so you don't repeat yourself. In this test, the session ends here. Please leave feedback on the right.</p></div>`);

@@ -277,3 +277,63 @@ export function federalCredits(measures) {
 
 export const SAFE_FIELDS_FOR_LOG = Object.keys(FIELDS).filter((k) => k !== "zip");
 export { TOOL_FIELDS };
+
+// ---------------------------------------------------------------- contractor hand-off kit (verified links, Dec 2026)
+export const CONTRACTOR_LINKS_CA = [
+  { label: "Find rebate-program contractors near you (The Switch Is On)", url: "https://www.switchison.org/contractor-finder", why: "Statewide directory of contractors enrolled in electrification rebate programs; filter by service and ZIP" },
+  { label: "Find licensed contractors by ZIP (CSLB)", url: "https://www.cslb.ca.gov/OnlineServices/CheckLicenseII/ZipCodeSearch.aspx", why: "California's official list of licensed contractors" },
+  { label: "Check a contractor's license (CSLB)", url: "https://www.cslb.ca.gov/OnlineServices/CheckLicenseII/CheckLicense.aspx", why: "Confirm the license is active and see complaints before you sign" },
+  { label: "How to compare quotes (The Switch Is On)", url: "https://www.switchison.org/learn/articles/best-heat-pump-contractors-how-to-hire-and-compare-quotes", why: "A checklist for comparing quotes beyond price" },
+];
+const TRADE = {
+  hpwh: { trade: "plumber", license: "C-36 Plumbing", item: "a heat pump water heater" },
+  heat_pump: { trade: "HVAC contractor", license: "C-20 HVAC", item: "a heat pump for heating and cooling" },
+  evse: { trade: "electrician", license: "C-10 Electrical", item: "a Level 2 EV charger" },
+  panel: { trade: "electrician", license: "C-10 Electrical", item: "an electrical panel or service upgrade" },
+  induction: { trade: "electrician", license: "C-10 Electrical", item: "a 240 V circuit for an induction range" },
+  heat_pump_dryer: { trade: "electrician", license: "C-10 Electrical", item: "a heat pump dryer circuit, if needed" },
+  replace_like_for_like: { trade: "plumber or HVAC contractor", license: "C-36 Plumbing or C-20 HVAC", item: "a replacement for the failed unit" },
+};
+const LABEL = { gas: "gas", electric_resistance: "electric resistance", heat_pump: "heat pump", propane: "propane", electric: "electric", induction: "induction", none: "none" };
+
+export function contractorKit(state) {
+  const st = stageOf(state);
+  const emergency = v(state, "urgency") === "emergency";
+  if (!(st.stage === "READY_TO_ACT" || (emergency && st.stage !== "ESCALATED")))
+    throw new Error(`Not yet: the project is at ${st.stage}. Finish the earlier steps (panel check, money, order) before contacting contractors.`);
+  const measures = (v(state, "intended_measures") || []).filter((m) => TRADE[m]);
+  const zip = v(state, "zip") || "";
+  const inCA = /^9[0-6]\d{3}$/.test(zip);
+  const trades = [...new Map(measures.map((m) => [TRADE[m].license, TRADE[m]])).values()];
+  const pf = state.tool.feasibility_findings;
+  const lines = [];
+  lines.push(`Hi, I'm looking for a quote to install ${measures.map((m) => TRADE[m].item).join(" and ") || "home electrification work"} at my home in ${zip || "[ZIP]"}.`, "", "About the home:");
+  const add = (label, f, fmt = (x) => x) => { const val = v(state, f); if (val !== undefined && val !== "unknown") lines.push(`- ${label}: ${fmt(val)}`); };
+  add("Type", "home_type", (x) => String(x).replace(/_/g, " "));
+  add("Year built", "year_built"); add("Size", "sqft", (x) => `about ${x} sq ft`);
+  add("Electrical panel", "panel_amperage", (x) => `${x} A`);
+  add("Current heating", "heating_fuel", (x) => LABEL[x] || x); add("Current water heater", "water_heater_fuel", (x) => LABEL[x] || x);
+  add("Current cooking", "cooking_fuel", (x) => LABEL[x] || x); add("Current dryer", "dryer_fuel", (x) => LABEL[x] || x);
+  if (pf?.measured) lines.push(`- Measured peak load from 12 months of utility data: about ${pf.measured.existing_load_amps} A (125% of peak); estimated headroom after this project: ${pf.measured.headroom_amps} A`);
+  else if (pf) lines.push(`- Rough panel estimate (not measured): about ${pf.headroom_after_plan_amps} A of headroom after this project`);
+  if (pf?.substitutions?.length && pf.fits_with_substitutions) lines.push(`- I'm open to options that avoid a panel upgrade, such as ${pf.substitutions[0].change.toLowerCase()}`);
+  if (emergency) lines.push("- Timing: urgent, the current unit has failed");
+  lines.push("", "Could you include:", "- An itemized quote (equipment model, labor, permit, any electrical work)", "- Whether you'll pull the permit and schedule the inspection", "- Which rebates you're enrolled in and whether you file the paperwork", "- Your license number and earliest install date", "", "Thank you!");
+  return {
+    trades: trades.map((t) => ({ who: t.trade, license_class: t.license })),
+    links: inCA ? CONTRACTOR_LINKS_CA : [],
+    outside_california: !inCA,
+    questions: [
+      "Is your license active, and are you insured? (Check the number yourself on the license site.)",
+      "Will you pull the permit and handle the inspection?",
+      "Are you enrolled in the rebate programs I qualify for, and will you file the paperwork?",
+      "What exact model and size do you recommend, and why?",
+      "Is any electrical work needed, and is it in the quote?",
+    ],
+    deposit_rule: inCA ? "In California, a home-improvement down payment can't be more than $1,000 or 10% of the price, whichever is less." : null,
+    quote_request: lines.join("\n"),
+    get_quotes_from: 3,
+    rule: "Wayfinder doesn't rank or recommend specific companies.",
+    last_verified: "2026-12-02",
+  };
+}
