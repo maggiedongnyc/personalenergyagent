@@ -47,6 +47,7 @@ export function newState() {
 function coerce(field, value) {
   const spec = FIELDS[field];
   if (!spec) throw new Error(`Unknown field "${field}". Allowed: ${Object.keys(FIELDS).join(", ")}`);
+  if (field === "zip" && !/^\d{5}$/.test(String(value).trim())) throw new Error("zip must be a 5-digit ZIP code; leave it out if unknown");
   if (spec.type === "number") {
     const n = typeof value === "number" ? value : parseFloat(String(value).replace(/[^0-9.]/g, ""));
     if (!isFinite(n)) throw new Error(`${field} must be a number`);

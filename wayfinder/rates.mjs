@@ -105,7 +105,7 @@ export function compareRates(usage, opts = {}) {
   if (usage.has_solar_export && usage.exported_kwh > 50)
     return { supported: false, reason: "This home sends solar power to the grid. Solar billing (net metering) needs a different calculation that this tool doesn't do yet." };
   const days = Object.values(usage.buckets).reduce((a, b) => a + b.days, 0);
-  const fullYear = days >= 330;
+  const fullYear = days >= 360;
   const tier = ["tier1", "tier2", "tier3"].includes(opts.incomeTier) ? opts.incomeTier : "tier3";
   const fixed = RATES.base_services_per_day[tier] * days;
   const tech = new Set(opts.tech || []);
@@ -116,13 +116,13 @@ export function compareRates(usage, opts = {}) {
     const costs = terrs.map((t) => planCost(p, usage.buckets, t, !!opts.allElectric).energy + fixed);
     const lo = Math.min(...costs), hi = Math.max(...costs);
     const eligible = !p.requires || p.requires.some((r) => tech.has(r));
-    const scale = fullYear ? 365 / days : null;
+    const scale = fullYear;
     return {
       id, name: p.name, eligible,
       eligibility: p.requires ? (eligible ? "You qualify (EV, battery or heat pump)." : "Needs an EV, home battery or heat pump.") : "Any home.",
       cost_low: money(lo), cost_high: money(hi),
       cost: money((lo + hi) / 2),
-      annual: scale ? money(((lo + hi) / 2) * scale) : null,
+      annual: scale ? money((lo + hi) / 2) : null,
       source: p.source,
     };
   }).sort((a, b) => a.cost - b.cost);
@@ -150,7 +150,7 @@ export function compareRates(usage, opts = {}) {
     current_plan_text: opts.currentPlan || null,
     saving_vs_current: current ? money(saving) : null,
     saving_pct: pct,
-    saving_annual: current && fullYear ? money(saving * (365 / days)) : null,
+    saving_annual: current && fullYear ? money(saving) : null,
     worth_switching: worthIt,
     territory: territory,
     territory_matters: territoryMatters,

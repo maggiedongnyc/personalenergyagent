@@ -157,7 +157,7 @@ aside h2{font-size:20px;margin-bottom:8px}
     </div>
     <div class="usage" id="usagebox">
       <h2>Add your real usage</h2>
-      <p class="status" style="margin:0">Optional. Lets Wayfinder check your panel with your real numbers instead of estimates.</p>
+      <p class="status" style="margin:0">Lets Wayfinder compare rate plans on your real usage and check your panel with real numbers.</p>
       <details><summary>How to download your usage file</summary><ol><li>Sign in to your utility account online.</li><li>Open your usage page (often called Usage or Energy use).</li><li>Choose <b>Green Button: Download My Data</b>.</li><li>Pick electric, 15-minute intervals if offered, the last 12 months, as CSV.</li><li>If you get a .zip file, open it and upload the .csv or .xml inside.</li></ol></details>
       <div class="drop"><label for="usagefile" class="status">Upload a .csv or .xml file</label><br><input type="file" id="usagefile" accept=".csv,.xml,text/csv,text/xml,application/xml"></div>
       <p class="status" style="margin:0">Your file is read only in this browser. Your name, address and account number are never sent or saved. Wayfinder sees a usage summary only.</p>
@@ -679,6 +679,7 @@ function newState() {
 function coerce(field, value) {
   const spec = FIELDS[field];
   if (!spec) throw new Error(`Unknown field "${field}". Allowed: ${Object.keys(FIELDS).join(", ")}`);
+  if (field === "zip" && !/^\d{5}$/.test(String(value).trim())) throw new Error("zip must be a 5-digit ZIP code; leave it out if unknown");
   if (spec.type === "number") {
     const n = typeof value === "number" ? value : parseFloat(String(value).replace(/[^0-9.]/g, ""));
     if (!isFinite(n)) throw new Error(`${field} must be a number`);
@@ -1437,7 +1438,7 @@ function compareRates(usage, opts = {}) {
   if (usage.has_solar_export && usage.exported_kwh > 50)
     return { supported: false, reason: "This home sends solar power to the grid. Solar billing (net metering) needs a different calculation that this tool doesn't do yet." };
   const days = Object.values(usage.buckets).reduce((a, b) => a + b.days, 0);
-  const fullYear = days >= 330;
+  const fullYear = days >= 360;
   const tier = ["tier1", "tier2", "tier3"].includes(opts.incomeTier) ? opts.incomeTier : "tier3";
   const fixed = RATES.base_services_per_day[tier] * days;
   const tech = new Set(opts.tech || []);
@@ -1448,13 +1449,13 @@ function compareRates(usage, opts = {}) {
     const costs = terrs.map((t) => planCost(p, usage.buckets, t, !!opts.allElectric).energy + fixed);
     const lo = Math.min(...costs), hi = Math.max(...costs);
     const eligible = !p.requires || p.requires.some((r) => tech.has(r));
-    const scale = fullYear ? 365 / days : null;
+    const scale = fullYear;
     return {
       id, name: p.name, eligible,
       eligibility: p.requires ? (eligible ? "You qualify (EV, battery or heat pump)." : "Needs an EV, home battery or heat pump.") : "Any home.",
       cost_low: money(lo), cost_high: money(hi),
       cost: money((lo + hi) / 2),
-      annual: scale ? money(((lo + hi) / 2) * scale) : null,
+      annual: scale ? money((lo + hi) / 2) : null,
       source: p.source,
     };
   }).sort((a, b) => a.cost - b.cost);
@@ -1482,7 +1483,7 @@ function compareRates(usage, opts = {}) {
     current_plan_text: opts.currentPlan || null,
     saving_vs_current: current ? money(saving) : null,
     saving_pct: pct,
-    saving_annual: current && fullYear ? money(saving * (365 / days)) : null,
+    saving_annual: current && fullYear ? money(saving) : null,
     worth_switching: worthIt,
     territory: territory,
     territory_matters: territoryMatters,
@@ -1794,7 +1795,7 @@ const LABELS = { trigger: "What brought you here", urgency: "Urgency", stated_go
 const STARTERS = ["I just bought an EV", "My furnace died", "We just bought a house", "Our bills are too high", "Just curious about heat pumps"];
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-const nice = (v) => Array.isArray(v) ? v.map(nice).join(", ") : typeof v === "boolean" ? (v ? "yes" : "no") : String(v).replace(/_/g, " ");
+const nice = (v) => Array.isArray(v) ? (v.length ? v.map(nice).join(", ") : "none") : typeof v === "boolean" ? (v ? "yes" : "no") : String(v).replace(/_/g, " ");
 function md(text) {
   const lines = esc(text).split("\n");
   let out = "", inList = false;
@@ -1879,7 +1880,7 @@ const ui = {
   onRates(r) {
     if (!r.supported) { addEl(`<div class="card"><h3>Rate comparison</h3><p class="small">${esc(r.reason)}</p></div>`); return; }
     const max = Math.max(...r.plans.map((p) => p.cost_high));
-    const per = r.period.full_year ? "per year" : `over ${r.period.days} days`;
+    const per = r.period.full_year ? "per year" : `for ${r.period.from} to ${r.period.to} (${r.period.days} days of your data)`;
     const rows = r.plans.map((p) => {
       const val = r.period.full_year ? p.annual : p.cost;
       const range = p.cost_low !== p.cost_high && !r.period.full_year ? ` <span class="small">($${p.cost_low}–$${p.cost_high})</span>` : "";

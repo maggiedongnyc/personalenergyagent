@@ -157,7 +157,7 @@ aside h2{font-size:20px;margin-bottom:8px}
     </div>
     <div class="usage" id="usagebox">
       <h2>Add your real usage</h2>
-      <p class="status" style="margin:0">Optional. Lets Wayfinder check your panel with your real numbers instead of estimates.</p>
+      <p class="status" style="margin:0">Lets Wayfinder compare rate plans on your real usage and check your panel with real numbers.</p>
       <details><summary>How to download your usage file</summary><ol><li>Sign in to your utility account online.</li><li>Open your usage page (often called Usage or Energy use).</li><li>Choose <b>Green Button: Download My Data</b>.</li><li>Pick electric, 15-minute intervals if offered, the last 12 months, as CSV.</li><li>If you get a .zip file, open it and upload the .csv or .xml inside.</li></ol></details>
       <div class="drop"><label for="usagefile" class="status">Upload a .csv or .xml file</label><br><input type="file" id="usagefile" accept=".csv,.xml,text/csv,text/xml,application/xml"></div>
       <p class="status" style="margin:0">Your file is read only in this browser. Your name, address and account number are never sent or saved. Wayfinder sees a usage summary only.</p>
@@ -184,7 +184,7 @@ const LABELS = { trigger: "What brought you here", urgency: "Urgency", stated_go
 const STARTERS = ["I just bought an EV", "My furnace died", "We just bought a house", "Our bills are too high", "Just curious about heat pumps"];
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-const nice = (v) => Array.isArray(v) ? v.map(nice).join(", ") : typeof v === "boolean" ? (v ? "yes" : "no") : String(v).replace(/_/g, " ");
+const nice = (v) => Array.isArray(v) ? (v.length ? v.map(nice).join(", ") : "none") : typeof v === "boolean" ? (v ? "yes" : "no") : String(v).replace(/_/g, " ");
 function md(text) {
   const lines = esc(text).split("\n");
   let out = "", inList = false;
@@ -269,7 +269,7 @@ const ui = {
   onRates(r) {
     if (!r.supported) { addEl(`<div class="card"><h3>Rate comparison</h3><p class="small">${esc(r.reason)}</p></div>`); return; }
     const max = Math.max(...r.plans.map((p) => p.cost_high));
-    const per = r.period.full_year ? "per year" : `over ${r.period.days} days`;
+    const per = r.period.full_year ? "per year" : `for ${r.period.from} to ${r.period.to} (${r.period.days} days of your data)`;
     const rows = r.plans.map((p) => {
       const val = r.period.full_year ? p.annual : p.cost;
       const range = p.cost_low !== p.cost_high && !r.period.full_year ? ` <span class="small">($${p.cost_low}–$${p.cost_high})</span>` : "";
