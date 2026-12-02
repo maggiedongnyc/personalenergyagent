@@ -28,6 +28,20 @@ function splitCsvLine(line) {
 }
 const num = (s) => { const n = parseFloat(String(s ?? "").replace(/[$,]/g, "")); return isFinite(n) ? n : null; };
 
+// Holidays as PG&E time-of-use schedules list them, on the dates legally observed.
+function nthWeekday(y, m, dow, n) { const d = new Date(Date.UTC(y, m, 1)); const off = (dow - d.getUTCDay() + 7) % 7; return Date.UTC(y, m, 1 + off + 7 * (n - 1)); }
+function lastWeekday(y, m, dow) { const d = new Date(Date.UTC(y, m + 1, 0)); return Date.UTC(y, m, d.getUTCDate() - ((d.getUTCDay() - dow + 7) % 7)); }
+function observed(t) { const d = new Date(t).getUTCDay(); return d === 6 ? t - 864e5 : d === 0 ? t + 864e5 : t; }
+const holidayCache = {};
+export function isHoliday(day) {
+  const y = +day.slice(0, 4);
+  const set = (holidayCache[y] ??= new Set([
+    observed(Date.UTC(y, 0, 1)), nthWeekday(y, 1, 1, 3), lastWeekday(y, 4, 1), observed(Date.UTC(y, 6, 4)),
+    nthWeekday(y, 8, 1, 1), observed(Date.UTC(y, 10, 11)), nthWeekday(y, 10, 4, 4), observed(Date.UTC(y, 11, 25)),
+  ].map((t) => new Date(t).toISOString().slice(0, 10))));
+  return set.has(day);
+}
+
 export function parseCsv(text) {
   const lines = text.split(/\r?\n/);
   const hi = lines.findIndex((l) => /date/i.test(l) && /(usage|import|kwh|consumption)/i.test(l));
@@ -95,6 +109,9 @@ export function analyzeUsage(rows) {
   let total = 0, exported = 0, peakKw = 0, peakAt = first, peakWin = 0;
   const hourSum = new Array(24).fill(0);
   const byDay = new Map(), byMonth = new Map(), nightByDate = new Map();
+  // Per month: kWh by hour for weekdays and for weekends/holidays, plus days seen. Enough to price any time-of-use plan.
+  const buckets = {};
+  const monthDays = new Map();
   const kws = [];
   for (const r of rows) {
     const d = new Date(r.t), h = d.getUTCHours(), mo = d.getUTCMonth();
@@ -107,6 +124,11 @@ export function analyzeUsage(rows) {
     const day = d.toISOString().slice(0, 10), month = day.slice(0, 7);
     byDay.set(day, (byDay.get(day) || 0) + use);
     byMonth.set(month, (byMonth.get(month) || 0) + use);
+    const b = (buckets[month] ??= { days: 0, wd: new Array(24).fill(0), we: new Array(24).fill(0) });
+    const dow = d.getUTCDay();
+    (dow === 0 || dow === 6 || isHoliday(day) ? b.we : b.wd)[h] += use;
+    if (!monthDays.has(month)) monthDays.set(month, new Set());
+    monthDays.get(month).add(day);
     if (h >= 22 || h < 6) { const key = new Date(r.t - (h < 6 ? 864e5 : 0)).toISOString().slice(0, 10); nightByDate.set(key, (nightByDate.get(key) || 0) + use); }
   }
   kws.sort((a, b) => a - b);
@@ -128,6 +150,8 @@ export function analyzeUsage(rows) {
     inferences.push({ field: "has_central_ac", value: ac, why: ac ? `Summer use (${summerAvg} kWh/day) rises well above spring and fall (${shoulder}), which usually means air conditioning.` : `Summer use doesn't rise much, so there's probably no central AC.` });
   }
   const peakAmps125 = (peakKw * 1000 * 1.25) / 240;
+  for (const [m, set] of monthDays) { buckets[m].days = set.size; buckets[m].wd = buckets[m].wd.map((x) => round(x, 3)); buckets[m].we = buckets[m].we.map((x) => round(x, 3)); }
+  const exportedKwh = round(exported, 1);
   return {
     source: "homeowner's utility data file",
     interval_minutes: Math.round(minutes),
@@ -145,6 +169,8 @@ export function analyzeUsage(rows) {
     hourly_shape_kwh: hourSum.map((s) => round(s / days, 2)),
     monthly_kwh: [...byMonth].slice(-12).map(([m, k]) => ({ month: m, kwh: Math.round(k) })),
     has_solar_export: exported > 1,
+    exported_kwh: exportedKwh,
+    buckets,
     possible_ev_charging_nights_pct: nights.length ? Math.round((evNights / nights.length) * 100) : 0,
     measured_existing_load_amps: Math.round(peakAmps125),
     measured_method: coverageDays >= 330

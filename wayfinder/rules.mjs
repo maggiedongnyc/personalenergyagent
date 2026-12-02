@@ -33,6 +33,7 @@ export const FIELDS = {
   financing_appetite: E("cash", "loan", "on_bill", "unknown"),
   utility_name: { type: "string" },
   rate_plan: { type: "string" },
+  baseline_territory: E("P", "Q", "R", "S", "T", "V", "W", "X", "Y", "Z"),
   water_heater_age_years: { type: "number" },
   heating_age_years: { type: "number" },
   safety_flags: { type: "list", values: ["knob_and_tube", "aluminum_branch_wiring", "recalled_panel", "fuse_box", "gas_smell", "scorch_or_burning_smell"] },

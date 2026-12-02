@@ -69,6 +69,12 @@ aside h2{font-size:20px;margin-bottom:8px}
 .prov{font-size:11.5px;border-radius:999px;padding:1px 7px;white-space:nowrap}
 .p-stated{background:var(--ultra-bg);color:var(--ultra)}.p-inferred{background:var(--line);color:var(--soft)}.p-tool{background:var(--amber);color:var(--amber-ink)}
 .empty{font-size:13.5px;color:var(--soft)}
+.rates{display:grid;gap:6px;margin:8px 0}
+.rate{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;align-items:baseline;font-size:14px}
+.rate .bar{grid-column:1/-1;height:8px;border-radius:4px;background:var(--line);overflow:hidden}
+.rate .bar i{display:block;height:100%;background:var(--soft)}
+.rate.best .bar i{background:var(--green-ink)}.rate.cur .bar i{background:var(--ultra)}
+.rate.na{opacity:.55}
 .p-photo{background:var(--green);color:var(--green-ink)}
 .card.photo{border-color:var(--green-ink)}
 .pfacts{list-style:none;padding:0!important;display:grid;gap:6px}
@@ -655,6 +661,7 @@ const FIELDS = {
   financing_appetite: E("cash", "loan", "on_bill", "unknown"),
   utility_name: { type: "string" },
   rate_plan: { type: "string" },
+  baseline_territory: E("P", "Q", "R", "S", "T", "V", "W", "X", "Y", "Z"),
   water_heater_age_years: { type: "number" },
   heating_age_years: { type: "number" },
   safety_flags: { type: "list", values: ["knob_and_tube", "aluminum_branch_wiring", "recalled_panel", "fuse_box", "gas_smell", "scorch_or_burning_smell"] },
@@ -1020,6 +1027,20 @@ function splitCsvLine(line) {
 }
 const num = (s) => { const n = parseFloat(String(s ?? "").replace(/[$,]/g, "")); return isFinite(n) ? n : null; };
 
+// Holidays as PG&E time-of-use schedules list them, on the dates legally observed.
+function nthWeekday(y, m, dow, n) { const d = new Date(Date.UTC(y, m, 1)); const off = (dow - d.getUTCDay() + 7) % 7; return Date.UTC(y, m, 1 + off + 7 * (n - 1)); }
+function lastWeekday(y, m, dow) { const d = new Date(Date.UTC(y, m + 1, 0)); return Date.UTC(y, m, d.getUTCDate() - ((d.getUTCDay() - dow + 7) % 7)); }
+function observed(t) { const d = new Date(t).getUTCDay(); return d === 6 ? t - 864e5 : d === 0 ? t + 864e5 : t; }
+const holidayCache = {};
+function isHoliday(day) {
+  const y = +day.slice(0, 4);
+  const set = (holidayCache[y] ??= new Set([
+    observed(Date.UTC(y, 0, 1)), nthWeekday(y, 1, 1, 3), lastWeekday(y, 4, 1), observed(Date.UTC(y, 6, 4)),
+    nthWeekday(y, 8, 1, 1), observed(Date.UTC(y, 10, 11)), nthWeekday(y, 10, 4, 4), observed(Date.UTC(y, 11, 25)),
+  ].map((t) => new Date(t).toISOString().slice(0, 10))));
+  return set.has(day);
+}
+
 function parseCsv(text) {
   const lines = text.split(/\r?\n/);
   const hi = lines.findIndex((l) => /date/i.test(l) && /(usage|import|kwh|consumption)/i.test(l));
@@ -1087,6 +1108,9 @@ function analyzeUsage(rows) {
   let total = 0, exported = 0, peakKw = 0, peakAt = first, peakWin = 0;
   const hourSum = new Array(24).fill(0);
   const byDay = new Map(), byMonth = new Map(), nightByDate = new Map();
+  // Per month: kWh by hour for weekdays and for weekends/holidays, plus days seen. Enough to price any time-of-use plan.
+  const buckets = {};
+  const monthDays = new Map();
   const kws = [];
   for (const r of rows) {
     const d = new Date(r.t), h = d.getUTCHours(), mo = d.getUTCMonth();
@@ -1099,6 +1123,11 @@ function analyzeUsage(rows) {
     const day = d.toISOString().slice(0, 10), month = day.slice(0, 7);
     byDay.set(day, (byDay.get(day) || 0) + use);
     byMonth.set(month, (byMonth.get(month) || 0) + use);
+    const b = (buckets[month] ??= { days: 0, wd: new Array(24).fill(0), we: new Array(24).fill(0) });
+    const dow = d.getUTCDay();
+    (dow === 0 || dow === 6 || isHoliday(day) ? b.we : b.wd)[h] += use;
+    if (!monthDays.has(month)) monthDays.set(month, new Set());
+    monthDays.get(month).add(day);
     if (h >= 22 || h < 6) { const key = new Date(r.t - (h < 6 ? 864e5 : 0)).toISOString().slice(0, 10); nightByDate.set(key, (nightByDate.get(key) || 0) + use); }
   }
   kws.sort((a, b) => a - b);
@@ -1120,6 +1149,8 @@ function analyzeUsage(rows) {
     inferences.push({ field: "has_central_ac", value: ac, why: ac ? `Summer use (${summerAvg} kWh/day) rises well above spring and fall (${shoulder}), which usually means air conditioning.` : `Summer use doesn't rise much, so there's probably no central AC.` });
   }
   const peakAmps125 = (peakKw * 1000 * 1.25) / 240;
+  for (const [m, set] of monthDays) { buckets[m].days = set.size; buckets[m].wd = buckets[m].wd.map((x) => round(x, 3)); buckets[m].we = buckets[m].we.map((x) => round(x, 3)); }
+  const exportedKwh = round(exported, 1);
   return {
     source: "homeowner's utility data file",
     interval_minutes: Math.round(minutes),
@@ -1137,6 +1168,8 @@ function analyzeUsage(rows) {
     hourly_shape_kwh: hourSum.map((s) => round(s / days, 2)),
     monthly_kwh: [...byMonth].slice(-12).map(([m, k]) => ({ month: m, kwh: Math.round(k) })),
     has_solar_export: exported > 1,
+    exported_kwh: exportedKwh,
+    buckets,
     possible_ev_charging_nights_pct: nights.length ? Math.round((evNights / nights.length) * 100) : 0,
     measured_existing_load_amps: Math.round(peakAmps125),
     measured_method: coverageDays >= 330
@@ -1147,7 +1180,7 @@ function analyzeUsage(rows) {
   };
 }
 
-return { parseCsv, parseEspiXml, parseGreenButton, analyzeUsage };
+return { isHoliday, parseCsv, parseEspiXml, parseGreenButton, analyzeUsage };
 })();
 const __intake = (() => {
 // Wayfinder: photo intake. Claude reads a bill or equipment-label photo and returns JSON;
@@ -1163,6 +1196,7 @@ Return ONLY a JSON object, no other text, in exactly this shape:
   "bill": {
     "utility": string | null,
     "rate_plan": string | null,
+    "baseline_territory": string | null,
     "service_zip": string | null,
     "billing_days": number | null,
     "electric_kwh": number | null,
@@ -1189,6 +1223,7 @@ Rules:
 - NEVER include names, street addresses, account numbers, serial numbers, meter numbers or phone numbers anywhere, including notes.
 - service_zip: only the 5-digit ZIP of the service address.
 - rate_plan: the plan code or name exactly as printed, such as "E-TOU-C".
+- baseline_territory: the single baseline territory letter if printed (often near "Baseline Territory"), else null.
 - manufacture_date: use a printed manufacture date if there is one (date_source "printed"). If only a serial number is visible and you know how this brand encodes dates, decode it (date_source "serial_decoded"). Otherwise null and "none".
 - fuel for a water heater or furnace: "gas" if it shows gas input (BTU/h, natural gas), "electric" if it shows only watts or kW elements, "heat_pump" if it says heat pump.
 - panel_amps: the main breaker or panel rating in amps, only for an electrical panel.
@@ -1245,6 +1280,8 @@ function normalizeReading(raw, today = new Date()) {
     if (d.rate_plan) add("rate_plan", d.rate_plan, "from your bill");
     const zip = typeof b.service_zip === "string" && /^\d{5}$/.test(b.service_zip.trim()) ? b.service_zip.trim() : null;
     if (zip) add("zip", zip, "service address ZIP only");
+    const terr = typeof b.baseline_territory === "string" && /^[PQRSTVWXYZ]$/i.test(b.baseline_territory.trim()) ? b.baseline_territory.trim().toUpperCase() : null;
+    if (terr) add("baseline_territory", terr, "baseline territory on your bill");
     if (b.solar_net_metering === true) add("has_solar", true, "your bill shows net metering");
     if (d.billing_days && d.electric_kwh != null) d.avg_daily_kwh = Math.round((d.electric_kwh / d.billing_days) * 10) / 10;
     if (!out.facts.length) out.warnings.push("I couldn't find the rate plan or ZIP on this bill. The first page usually has both.");
@@ -1288,11 +1325,182 @@ function normalizeReading(raw, today = new Date()) {
 
 return { PHOTO_PROMPT, parseModelJson, ageYears, normalizeReading };
 })();
+const __rates = (() => {
+// Wayfinder: real rate comparison on the homeowner's own interval data.
+// Published PG&E residential tariffs (total bundled rates). No LLM in this file.
+// Update RATES when tariffs change; every number below is copied from the tariff sheets in `source`.
+
+const TARIFF = (name) => `https://www.pge.com/tariffs/assets/pdf/tariffbook/${name}`;
+const RATES = {
+  utility: "PG&E",
+  effective: "2026-06-01",
+  advice_letter: "7921-E",
+  last_verified: "2026-12-02",
+  // Base Services Charge, $/day by income tier. The same on every plan below, so it never changes the ranking.
+  base_services_per_day: { tier1: 0.19713, tier2: 0.39688, tier3: 0.79343 },
+  summer_months: [6, 7, 8, 9],
+  plans: {
+    "E-1": {
+      name: "Tiered (E-1)", kind: "tiered", source: TARIFF("ELEC_SCHEDS_E-1.pdf"),
+      tier1: 0.32561, tier2: 0.40702,
+    },
+    "E-TOU-C": {
+      name: "Time-of-Use, peak 4–9 p.m. every day (E-TOU-C)", kind: "tou", source: TARIFF("ELEC_SCHEDS_E-TOU-C.pdf"),
+      periods: { peak: { hours: [16, 21], days: "all" } },
+      summer: { peak: 0.5224, off: 0.3994 }, winter: { peak: 0.39757, off: 0.36757 },
+      baseline_credit: 0.0814,
+    },
+    "E-TOU-D": {
+      name: "Time-of-Use, peak 5–8 p.m. weekdays (E-TOU-D)", kind: "tou", source: TARIFF("ELEC_SCHEDS_E-TOU-D.pdf"),
+      periods: { peak: { hours: [17, 20], days: "weekdays" } },
+      summer: { peak: 0.47708, off: 0.34212 }, winter: { peak: 0.38747, off: 0.34886 },
+    },
+    "EV2-A": {
+      name: "Home Charging (EV2-A)", kind: "tou", source: TARIFF("ELEC_SCHEDS_EV2%20(Sch).pdf"),
+      periods: { peak: { hours: [16, 21], days: "all" }, part: { hours: [[15, 16], [21, 24]], days: "all" } },
+      summer: { peak: 0.53809, part: 0.4276, off: 0.22558 }, winter: { peak: 0.41099, part: 0.39428, off: 0.22558 },
+      requires: ["ev", "battery", "heat_pump"],
+    },
+    "E-ELEC": {
+      name: "Electric Home (E-ELEC)", kind: "tou", source: TARIFF("ELEC_SCHEDS_E-ELEC.pdf"),
+      periods: { peak: { hours: [16, 21], days: "all" }, part: { hours: [[15, 16], [21, 24]], days: "all" } },
+      summer: { peak: 0.55214, part: 0.39026, off: 0.33358 }, winter: { peak: 0.32063, part: 0.29854, off: 0.28468 },
+      requires: ["ev", "battery", "heat_pump"],
+    },
+  },
+  // Baseline allowance, kWh per day: [summer, winter] for basic (gas heat) and all-electric homes.
+  baseline: {
+    P: { basic: [13.5, 11.0], all_electric: [15.2, 26.0] },
+    Q: { basic: [9.8, 11.0], all_electric: [8.5, 26.0] },
+    R: { basic: [17.7, 10.4], all_electric: [19.9, 26.7] },
+    S: { basic: [15.0, 10.2], all_electric: [17.8, 23.7] },
+    T: { basic: [6.5, 7.5], all_electric: [7.1, 12.9] },
+    V: { basic: [7.1, 8.1], all_electric: [10.4, 19.1] },
+    W: { basic: [19.2, 9.8], all_electric: [22.4, 19.0] },
+    X: { basic: [9.8, 9.7], all_electric: [8.5, 14.6] },
+    Y: { basic: [10.5, 11.1], all_electric: [12.0, 24.0] },
+    Z: { basic: [5.9, 7.8], all_electric: [6.7, 15.7] },
+  },
+};
+
+const ALIASES = { E1: "E-1", ETOUC: "E-TOU-C", ETOUD: "E-TOU-D", EV2A: "EV2-A", EV2: "EV2-A", EELEC: "E-ELEC" };
+function planIdFrom(text) {
+  if (!text) return null;
+  const k = String(text).toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (ALIASES[k]) return ALIASES[k];
+  for (const [a, id] of Object.entries(ALIASES)) if (k.startsWith(a)) return id; // e.g. "ETOUC3" or "E1XB"
+  return null;
+}
+
+function inRange(h, r) { return Array.isArray(r[0]) ? r.some((x) => h >= x[0] && h < x[1]) : h >= r[0] && h < r[1]; }
+function periodOf(plan, h, weekend) {
+  for (const [name, p] of Object.entries(plan.periods)) {
+    if (p.days === "weekdays" && weekend) continue;
+    if (inRange(h, p.hours)) return name;
+  }
+  return "off";
+}
+
+// Energy cost of one plan over the covered months. territory/allElectric only matter for E-1 and the E-TOU-C credit.
+function planCost(plan, buckets, territory, allElectric) {
+  let total = 0, kwh = 0;
+  for (const [month, b] of Object.entries(buckets)) {
+    const summer = RATES.summer_months.includes(+month.slice(5, 7));
+    const monthKwh = b.wd.reduce((a, x) => a + x, 0) + b.we.reduce((a, x) => a + x, 0);
+    kwh += monthKwh;
+    const base = territory ? RATES.baseline[territory][allElectric ? "all_electric" : "basic"][summer ? 0 : 1] * b.days : 0;
+    if (plan.kind === "tiered") {
+      const t1 = Math.min(monthKwh, base);
+      total += t1 * plan.tier1 + (monthKwh - t1) * plan.tier2;
+      continue;
+    }
+    const prices = summer ? plan.summer : plan.winter;
+    for (let h = 0; h < 24; h++) {
+      total += b.wd[h] * prices[periodOf(plan, h, false)];
+      total += b.we[h] * prices[periodOf(plan, h, true)];
+    }
+    if (plan.baseline_credit) total -= Math.min(monthKwh, base) * plan.baseline_credit;
+  }
+  return { energy: total, kwh };
+}
+
+const money = (n) => Math.round(n);
+
+// usage: summary from analyzeUsage. opts: { territory, allElectric, tech: ["ev","heat_pump","battery"], currentPlan, incomeTier }
+function compareRates(usage, opts = {}) {
+  if (!usage) throw new Error("No usage data yet. Upload the usage file from the utility account first.");
+  if (!usage.buckets || !Object.keys(usage.buckets).length) throw new Error("This usage summary is from an older version. Upload the usage file again.");
+  if (usage.has_solar_export && usage.exported_kwh > 50)
+    return { supported: false, reason: "This home sends solar power to the grid. Solar billing (net metering) needs a different calculation that this tool doesn't do yet." };
+  const days = Object.values(usage.buckets).reduce((a, b) => a + b.days, 0);
+  const fullYear = days >= 330;
+  const tier = ["tier1", "tier2", "tier3"].includes(opts.incomeTier) ? opts.incomeTier : "tier3";
+  const fixed = RATES.base_services_per_day[tier] * days;
+  const tech = new Set(opts.tech || []);
+  const territory = RATES.baseline[opts.territory] ? opts.territory : null;
+  const terrs = territory ? [territory] : Object.keys(RATES.baseline);
+
+  const plans = Object.entries(RATES.plans).map(([id, p]) => {
+    const costs = terrs.map((t) => planCost(p, usage.buckets, t, !!opts.allElectric).energy + fixed);
+    const lo = Math.min(...costs), hi = Math.max(...costs);
+    const eligible = !p.requires || p.requires.some((r) => tech.has(r));
+    const scale = fullYear ? 365 / days : null;
+    return {
+      id, name: p.name, eligible,
+      eligibility: p.requires ? (eligible ? "You qualify (EV, battery or heat pump)." : "Needs an EV, home battery or heat pump.") : "Any home.",
+      cost_low: money(lo), cost_high: money(hi),
+      cost: money((lo + hi) / 2),
+      annual: scale ? money(((lo + hi) / 2) * scale) : null,
+      source: p.source,
+    };
+  }).sort((a, b) => a.cost - b.cost);
+
+  const eligiblePlans = plans.filter((p) => p.eligible);
+  const best = eligiblePlans[0];
+  // Does not knowing the baseline territory change which plan is best? Check both extremes.
+  let territoryMatters = false;
+  if (!territory) {
+    const bestAt = (pick) => eligiblePlans.slice().sort((a, b) => a[pick] - b[pick])[0].id;
+    territoryMatters = bestAt("cost_low") !== bestAt("cost_high");
+  }
+  const currentId = planIdFrom(opts.currentPlan);
+  const current = plans.find((p) => p.id === currentId) || null;
+  const saving = current && best && current.id !== best.id ? current.cost - best.cost : 0;
+  const pct = current ? Math.round((saving / current.cost) * 100) : null;
+  const worthIt = current ? saving >= Math.max(40 * (days / 365), current.cost * 0.03) : null;
+
+  return {
+    supported: true,
+    period: { from: usage.from, to: usage.to, days, full_year: fullYear },
+    plans,
+    best_eligible: best?.id ?? null,
+    current_plan: current?.id ?? null,
+    current_plan_text: opts.currentPlan || null,
+    saving_vs_current: current ? money(saving) : null,
+    saving_pct: pct,
+    saving_annual: current && fullYear ? money(saving * (365 / days)) : null,
+    worth_switching: worthIt,
+    territory: territory,
+    territory_matters: territoryMatters,
+    ask_territory: !territory && territoryMatters ? "The best plan depends on the baseline territory, a letter (P to Z) printed on the bill." : null,
+    assumptions: [
+      `Published ${RATES.utility} bundled rates effective ${RATES.effective} (advice letter ${RATES.advice_letter}), checked ${RATES.last_verified}.`,
+      `Includes the Base Services Charge (${tier === "tier3" ? "standard" : "income-discounted"} level), which is the same on every plan. Excludes taxes, fees and the climate credit.`,
+      territory ? `Baseline territory ${territory}, ${opts.allElectric ? "all-electric" : "basic (gas heat)"} allowance.` : "Baseline territory unknown, so tiered and E-TOU-C costs are shown as a range.",
+      "If a community choice provider supplies your power, its generation prices differ from PG&E's, so totals shift a little.",
+      fullYear ? "Based on a full year of your data." : `Based on ${days} days of your data, not a full year, so seasonal differences may be missing.`,
+    ],
+  };
+}
+
+return { RATES, planIdFrom, compareRates };
+})();
 const __agent = (() => {
 // Wayfinder agent: instructions + tools. Model-agnostic: `createAgent` takes UI hooks and
 // returns { instructions(), tools, state }. The page passes tools to Claude via `sample`;
 // a Claude Code eval harness can reuse the same file.
 const { newState, applyUpdates, stageOf, nextUnknowns, estimatePanelLoad, federalCredits, LAST_VERIFIED, safetyCheck, contractorKit } = __rules;
+const { compareRates, RATES } = __rates;
 const { requestConsent, getUsageSummary, getEnrollments, compareRatePlans, checkProgramConflicts, draftApplication, listRatePlans, PROGRAMS, SCOPES } = __core;
 
 const INSTRUCTIONS = `You are Wayfinder, a personal agent that helps a homeowner with a home-energy project or life event: buying an EV, a furnace that died, a new house, high bills, or just curiosity. You work for the homeowner, not for a utility or contractor.
@@ -1342,10 +1550,19 @@ PHOTOS
 - Equipment age matters for planning ahead, but never quote typical lifespans, failure odds or replacement costs; you have no verified source for them.
 - If they haven't added photos and you need the rate plan, ZIP, heating or water-heater fuel, you may suggest once: "You can add a photo of your bill or your water heater label on the right."
 
+REAL RATE COMPARISON
+- With an uploaded usage file, call compare_my_rates. It uses published PG&E rates and the homeowner's own data. Every dollar figure you give must come from its result.
+- Lead with the answer: which plan is cheapest for them, and how much they'd save versus their current plan per year (saving_annual) or over the data period.
+- If worth_switching is false, say their current plan is already a good fit. Don't push a switch for small savings.
+- If ask_territory is set, ask for the baseline territory letter on their bill (one question). Otherwise don't ask.
+- If they don't qualify for a plan (an EV, battery or heat pump is required), say so; you may mention it would become an option.
+- You never switch the plan. End with a yes/no offer such as "Want me to walk you through switching to E-TOU-D in your PG&E account?" The homeowner makes the change.
+- Mention once, briefly, that totals are estimates from published rates and exclude taxes.
+
 REAL USAGE DATA
 - The homeowner may upload their own utility usage file. Its summary appears in TOOL_FINDINGS as usage. When it's there, prefer it over guesses: call get_my_usage_profile, then run estimate_panel_load again, and say which numbers came from their data and which from questions.
 - If the measured result and the estimate disagree, explain the difference in one or two plain sentences. When the measured result is primary, lead with it.
-- Never quote dollar savings from the usage file; this tool has no verified rates for their utility.
+- Never quote dollar savings except from compare_my_rates.
 - Don't use the simulated utility tools for usage once real data is uploaded.
 - If they haven't uploaded and their panel looks tight, you may suggest it once: "If you download your usage file from your utility account and add it on the right, I can check your panel with real numbers."`;
 
@@ -1375,7 +1592,7 @@ function createAgent(ui = {}) {
   const tools = [
     {
       name: "update_state",
-      description: "Record facts about the homeowner and home. Returns the code-computed stage and next unknowns. Fields: trigger, urgency, stated_goal, zip, year_built, sqft, home_type, owns_home, panel_amperage, panel_age_years, has_240v_garage, heating_fuel, has_central_ac, water_heater_fuel, cooking_fuel, dryer_fuel, has_solar, parking_type, intended_measures, measure_priority, income_bracket, budget_ceiling, financing_appetite, safety_flags, utility_name, rate_plan, water_heater_age_years, heating_age_years.",
+      description: "Record facts about the homeowner and home. Returns the code-computed stage and next unknowns. Fields: trigger, urgency, stated_goal, zip, year_built, sqft, home_type, owns_home, panel_amperage, panel_age_years, has_240v_garage, heating_fuel, has_central_ac, water_heater_fuel, cooking_fuel, dryer_fuel, has_solar, parking_type, intended_measures, measure_priority, income_bracket, budget_ceiling, financing_appetite, safety_flags, utility_name, rate_plan, baseline_territory, water_heater_age_years, heating_age_years.",
       inputSchema: {
         type: "object",
         properties: {
@@ -1464,8 +1681,27 @@ function createAgent(ui = {}) {
       }),
     },
     {
+      name: "compare_my_rates",
+      description: "REAL rate comparison: prices the homeowner's own uploaded usage on each published PG&E residential plan (E-1, E-TOU-C, E-TOU-D, EV2-A, E-ELEC). Returns cost per plan over their data period, the best plan they qualify for, savings vs. their current plan (if STATE has rate_plan), and whether switching is worth it. Needs an uploaded usage file.",
+      inputSchema: { type: "object", properties: {} },
+      execute: wrap("compare_my_rates", () => {
+        const f = (k) => state.fields[k]?.value;
+        const tech = [];
+        if (f("trigger") === "bought_an_ev" || (f("intended_measures") || []).includes("evse")) tech.push("ev");
+        if (f("heating_fuel") === "heat_pump" || f("water_heater_fuel") === "heat_pump") tech.push("heat_pump");
+        const r = compareRates(state.tool.usage_profile, {
+          territory: f("baseline_territory"),
+          allElectric: ["electric_resistance", "heat_pump"].includes(f("heating_fuel")),
+          tech, currentPlan: f("rate_plan"),
+        });
+        state.tool.rate_comparison = r;
+        ui.onRates?.(r);
+        return { ...r, _summary: r.supported ? `best ${r.best_eligible}${r.saving_vs_current ? `, saves $${r.saving_vs_current}` : ""}` : "not supported" };
+      }),
+    },
+    {
       name: "compare_rate_plans",
-      description: "After access: estimated monthly cost on each rate plan with an EV, using the utility usage (simulated).",
+      description: "SIMULATED demo only, for homeowners with no uploaded usage: estimated monthly cost on each demo rate plan with an EV. If a usage file is uploaded, use compare_my_rates instead.",
       inputSchema: { type: "object", properties: { ev_kwh_per_day: { type: "number" }, charging_window: { type: "string", enum: ["after_midnight", "on_arrival_6pm"] } } },
       execute: wrap("compare_rate_plans", (i) => {
         needToken();
@@ -1550,7 +1786,7 @@ return { INSTRUCTIONS, createAgent };
 
 
 const STAGE_LABELS = { CURIOUS: "Exploring", SCOPING: "What you want to do", FEASIBILITY: "Can your home handle it?", ECONOMICS: "What it costs and what helps", SEQUENCING: "What order", READY_TO_ACT: "Ready to act" };
-const LABELS = { trigger: "What brought you here", urgency: "Urgency", stated_goal: "Goal", zip: "ZIP", year_built: "Year built", sqft: "Square feet", home_type: "Home type", owns_home: "Owns home", panel_amperage: "Panel (amps)", panel_age_years: "Panel age", has_240v_garage: "240 V in garage", heating_fuel: "Heating", has_central_ac: "Central AC", water_heater_fuel: "Water heater", cooking_fuel: "Cooking", dryer_fuel: "Dryer", has_solar: "Solar", parking_type: "Parking", intended_measures: "Wants to do", measure_priority: "Their order", income_bracket: "Income range", budget_ceiling: "Budget", financing_appetite: "Paying with", safety_flags: "Safety flags", utility_name: "Utility", rate_plan: "Rate plan", water_heater_age_years: "Water heater age (years)", heating_age_years: "Heating system age (years)" };
+const LABELS = { trigger: "What brought you here", urgency: "Urgency", stated_goal: "Goal", zip: "ZIP", year_built: "Year built", sqft: "Square feet", home_type: "Home type", owns_home: "Owns home", panel_amperage: "Panel (amps)", panel_age_years: "Panel age", has_240v_garage: "240 V in garage", heating_fuel: "Heating", has_central_ac: "Central AC", water_heater_fuel: "Water heater", cooking_fuel: "Cooking", dryer_fuel: "Dryer", has_solar: "Solar", parking_type: "Parking", intended_measures: "Wants to do", measure_priority: "Their order", income_bracket: "Income range", budget_ceiling: "Budget", financing_appetite: "Paying with", safety_flags: "Safety flags", utility_name: "Utility", rate_plan: "Rate plan", baseline_territory: "Baseline territory", water_heater_age_years: "Water heater age (years)", heating_age_years: "Heating system age (years)" };
 const STARTERS = ["I just bought an EV", "My furnace died", "We just bought a house", "Our bills are too high", "Just curious about heat pumps"];
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -1635,6 +1871,19 @@ const ui = {
       catch { txt.focus(); txt.select(); el.querySelector("[data-copied]").textContent = "Select all and copy."; }
       run.events.push({ type: "kit_copied", t: Date.now() }); queueSave();
     });
+  },
+  onRates(r) {
+    if (!r.supported) { addEl(`<div class="card"><h3>Rate comparison</h3><p class="small">${esc(r.reason)}</p></div>`); return; }
+    const max = Math.max(...r.plans.map((p) => p.cost_high));
+    const per = r.period.full_year ? "per year" : `over ${r.period.days} days`;
+    const rows = r.plans.map((p) => {
+      const val = r.period.full_year ? p.annual : p.cost;
+      const range = p.cost_low !== p.cost_high && !r.period.full_year ? ` <span class="small">($${p.cost_low}–$${p.cost_high})</span>` : "";
+      const tag = p.id === r.best_eligible ? " · best for you" : p.id === r.current_plan ? " · your plan" : !p.eligible ? " · needs EV, battery or heat pump" : "";
+      return `<div class="rate ${p.id === r.best_eligible ? "best" : p.id === r.current_plan ? "cur" : ""} ${p.eligible ? "" : "na"}"><span>${esc(p.name)}<span class="small">${esc(tag)}</span></span><b>$${esc(val)}${range}</b><span class="bar"><i style="width:${Math.round((p.cost / max) * 100)}%"></i></span></div>`;
+    }).join("");
+    addEl(`<div class="card photo"><h3>Your usage on each rate plan</h3><p class="small">Estimated electricity cost ${esc(per)}, using your own data and published PG&E rates.</p><div class="rates">${rows}</div><details class="small"><summary>How this was calculated</summary><ul>${r.assumptions.map((a) => `<li>${esc(a)}</li>`).join("")}</ul></details></div>`);
+    run.events.push({ type: "rates_compared", best: r.best_eligible, current: r.current_plan, saving: r.saving_vs_current, t: Date.now() });
   },
   onEscalate({ reason, summary, state }) {
     addEl(`<div class="card esc"><h3>Handing you to a person</h3><p class="small">${esc(reason)}</p><p style="margin:6px 0">${esc(summary)}</p><p class="small">They'd start with everything above (${Object.keys(state).length} facts, each marked with where it came from), so you don't repeat yourself. In this test, the session ends here. Please leave feedback on the right.</p></div>`);

@@ -69,6 +69,12 @@ aside h2{font-size:20px;margin-bottom:8px}
 .prov{font-size:11.5px;border-radius:999px;padding:1px 7px;white-space:nowrap}
 .p-stated{background:var(--ultra-bg);color:var(--ultra)}.p-inferred{background:var(--line);color:var(--soft)}.p-tool{background:var(--amber);color:var(--amber-ink)}
 .empty{font-size:13.5px;color:var(--soft)}
+.rates{display:grid;gap:6px;margin:8px 0}
+.rate{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;align-items:baseline;font-size:14px}
+.rate .bar{grid-column:1/-1;height:8px;border-radius:4px;background:var(--line);overflow:hidden}
+.rate .bar i{display:block;height:100%;background:var(--soft)}
+.rate.best .bar i{background:var(--green-ink)}.rate.cur .bar i{background:var(--ultra)}
+.rate.na{opacity:.55}
 .p-photo{background:var(--green);color:var(--green-ink)}
 .card.photo{border-color:var(--green-ink)}
 .pfacts{list-style:none;padding:0!important;display:grid;gap:6px}
@@ -170,7 +176,7 @@ aside h2{font-size:20px;margin-bottom:8px}
 /*__BUNDLE__*/
 
 const STAGE_LABELS = { CURIOUS: "Exploring", SCOPING: "What you want to do", FEASIBILITY: "Can your home handle it?", ECONOMICS: "What it costs and what helps", SEQUENCING: "What order", READY_TO_ACT: "Ready to act" };
-const LABELS = { trigger: "What brought you here", urgency: "Urgency", stated_goal: "Goal", zip: "ZIP", year_built: "Year built", sqft: "Square feet", home_type: "Home type", owns_home: "Owns home", panel_amperage: "Panel (amps)", panel_age_years: "Panel age", has_240v_garage: "240 V in garage", heating_fuel: "Heating", has_central_ac: "Central AC", water_heater_fuel: "Water heater", cooking_fuel: "Cooking", dryer_fuel: "Dryer", has_solar: "Solar", parking_type: "Parking", intended_measures: "Wants to do", measure_priority: "Their order", income_bracket: "Income range", budget_ceiling: "Budget", financing_appetite: "Paying with", safety_flags: "Safety flags", utility_name: "Utility", rate_plan: "Rate plan", water_heater_age_years: "Water heater age (years)", heating_age_years: "Heating system age (years)" };
+const LABELS = { trigger: "What brought you here", urgency: "Urgency", stated_goal: "Goal", zip: "ZIP", year_built: "Year built", sqft: "Square feet", home_type: "Home type", owns_home: "Owns home", panel_amperage: "Panel (amps)", panel_age_years: "Panel age", has_240v_garage: "240 V in garage", heating_fuel: "Heating", has_central_ac: "Central AC", water_heater_fuel: "Water heater", cooking_fuel: "Cooking", dryer_fuel: "Dryer", has_solar: "Solar", parking_type: "Parking", intended_measures: "Wants to do", measure_priority: "Their order", income_bracket: "Income range", budget_ceiling: "Budget", financing_appetite: "Paying with", safety_flags: "Safety flags", utility_name: "Utility", rate_plan: "Rate plan", baseline_territory: "Baseline territory", water_heater_age_years: "Water heater age (years)", heating_age_years: "Heating system age (years)" };
 const STARTERS = ["I just bought an EV", "My furnace died", "We just bought a house", "Our bills are too high", "Just curious about heat pumps"];
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -255,6 +261,19 @@ const ui = {
       catch { txt.focus(); txt.select(); el.querySelector("[data-copied]").textContent = "Select all and copy."; }
       run.events.push({ type: "kit_copied", t: Date.now() }); queueSave();
     });
+  },
+  onRates(r) {
+    if (!r.supported) { addEl(`<div class="card"><h3>Rate comparison</h3><p class="small">${esc(r.reason)}</p></div>`); return; }
+    const max = Math.max(...r.plans.map((p) => p.cost_high));
+    const per = r.period.full_year ? "per year" : `over ${r.period.days} days`;
+    const rows = r.plans.map((p) => {
+      const val = r.period.full_year ? p.annual : p.cost;
+      const range = p.cost_low !== p.cost_high && !r.period.full_year ? ` <span class="small">($${p.cost_low}–$${p.cost_high})</span>` : "";
+      const tag = p.id === r.best_eligible ? " · best for you" : p.id === r.current_plan ? " · your plan" : !p.eligible ? " · needs EV, battery or heat pump" : "";
+      return `<div class="rate ${p.id === r.best_eligible ? "best" : p.id === r.current_plan ? "cur" : ""} ${p.eligible ? "" : "na"}"><span>${esc(p.name)}<span class="small">${esc(tag)}</span></span><b>$${esc(val)}${range}</b><span class="bar"><i style="width:${Math.round((p.cost / max) * 100)}%"></i></span></div>`;
+    }).join("");
+    addEl(`<div class="card photo"><h3>Your usage on each rate plan</h3><p class="small">Estimated electricity cost ${esc(per)}, using your own data and published PG&E rates.</p><div class="rates">${rows}</div><details class="small"><summary>How this was calculated</summary><ul>${r.assumptions.map((a) => `<li>${esc(a)}</li>`).join("")}</ul></details></div>`);
+    run.events.push({ type: "rates_compared", best: r.best_eligible, current: r.current_plan, saving: r.saving_vs_current, t: Date.now() });
   },
   onEscalate({ reason, summary, state }) {
     addEl(`<div class="card esc"><h3>Handing you to a person</h3><p class="small">${esc(reason)}</p><p style="margin:6px 0">${esc(summary)}</p><p class="small">They'd start with everything above (${Object.keys(state).length} facts, each marked with where it came from), so you don't repeat yourself. In this test, the session ends here. Please leave feedback on the right.</p></div>`);

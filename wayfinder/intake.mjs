@@ -11,6 +11,7 @@ Return ONLY a JSON object, no other text, in exactly this shape:
   "bill": {
     "utility": string | null,
     "rate_plan": string | null,
+    "baseline_territory": string | null,
     "service_zip": string | null,
     "billing_days": number | null,
     "electric_kwh": number | null,
@@ -37,6 +38,7 @@ Rules:
 - NEVER include names, street addresses, account numbers, serial numbers, meter numbers or phone numbers anywhere, including notes.
 - service_zip: only the 5-digit ZIP of the service address.
 - rate_plan: the plan code or name exactly as printed, such as "E-TOU-C".
+- baseline_territory: the single baseline territory letter if printed (often near "Baseline Territory"), else null.
 - manufacture_date: use a printed manufacture date if there is one (date_source "printed"). If only a serial number is visible and you know how this brand encodes dates, decode it (date_source "serial_decoded"). Otherwise null and "none".
 - fuel for a water heater or furnace: "gas" if it shows gas input (BTU/h, natural gas), "electric" if it shows only watts or kW elements, "heat_pump" if it says heat pump.
 - panel_amps: the main breaker or panel rating in amps, only for an electrical panel.
@@ -93,6 +95,8 @@ export function normalizeReading(raw, today = new Date()) {
     if (d.rate_plan) add("rate_plan", d.rate_plan, "from your bill");
     const zip = typeof b.service_zip === "string" && /^\d{5}$/.test(b.service_zip.trim()) ? b.service_zip.trim() : null;
     if (zip) add("zip", zip, "service address ZIP only");
+    const terr = typeof b.baseline_territory === "string" && /^[PQRSTVWXYZ]$/i.test(b.baseline_territory.trim()) ? b.baseline_territory.trim().toUpperCase() : null;
+    if (terr) add("baseline_territory", terr, "baseline territory on your bill");
     if (b.solar_net_metering === true) add("has_solar", true, "your bill shows net metering");
     if (d.billing_days && d.electric_kwh != null) d.avg_daily_kwh = Math.round((d.electric_kwh / d.billing_days) * 10) / 10;
     if (!out.facts.length) out.warnings.push("I couldn't find the rate plan or ZIP on this bill. The first page usually has both.");

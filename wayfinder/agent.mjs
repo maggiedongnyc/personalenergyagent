@@ -2,6 +2,7 @@
 // returns { instructions(), tools, state }. The page passes tools to Claude via `sample`;
 // a Claude Code eval harness can reuse the same file.
 import { newState, applyUpdates, stageOf, nextUnknowns, estimatePanelLoad, federalCredits, LAST_VERIFIED, safetyCheck, contractorKit } from "./rules.mjs";
+import { compareRates, RATES } from "./rates.mjs";
 import { requestConsent, getUsageSummary, getEnrollments, compareRatePlans, checkProgramConflicts, draftApplication, listRatePlans, PROGRAMS, SCOPES } from "../core.mjs";
 
 export const INSTRUCTIONS = `You are Wayfinder, a personal agent that helps a homeowner with a home-energy project or life event: buying an EV, a furnace that died, a new house, high bills, or just curiosity. You work for the homeowner, not for a utility or contractor.
@@ -51,10 +52,19 @@ PHOTOS
 - Equipment age matters for planning ahead, but never quote typical lifespans, failure odds or replacement costs; you have no verified source for them.
 - If they haven't added photos and you need the rate plan, ZIP, heating or water-heater fuel, you may suggest once: "You can add a photo of your bill or your water heater label on the right."
 
+REAL RATE COMPARISON
+- With an uploaded usage file, call compare_my_rates. It uses published PG&E rates and the homeowner's own data. Every dollar figure you give must come from its result.
+- Lead with the answer: which plan is cheapest for them, and how much they'd save versus their current plan per year (saving_annual) or over the data period.
+- If worth_switching is false, say their current plan is already a good fit. Don't push a switch for small savings.
+- If ask_territory is set, ask for the baseline territory letter on their bill (one question). Otherwise don't ask.
+- If they don't qualify for a plan (an EV, battery or heat pump is required), say so; you may mention it would become an option.
+- You never switch the plan. End with a yes/no offer such as "Want me to walk you through switching to E-TOU-D in your PG&E account?" The homeowner makes the change.
+- Mention once, briefly, that totals are estimates from published rates and exclude taxes.
+
 REAL USAGE DATA
 - The homeowner may upload their own utility usage file. Its summary appears in TOOL_FINDINGS as usage. When it's there, prefer it over guesses: call get_my_usage_profile, then run estimate_panel_load again, and say which numbers came from their data and which from questions.
 - If the measured result and the estimate disagree, explain the difference in one or two plain sentences. When the measured result is primary, lead with it.
-- Never quote dollar savings from the usage file; this tool has no verified rates for their utility.
+- Never quote dollar savings except from compare_my_rates.
 - Don't use the simulated utility tools for usage once real data is uploaded.
 - If they haven't uploaded and their panel looks tight, you may suggest it once: "If you download your usage file from your utility account and add it on the right, I can check your panel with real numbers."`;
 
@@ -84,7 +94,7 @@ export function createAgent(ui = {}) {
   const tools = [
     {
       name: "update_state",
-      description: "Record facts about the homeowner and home. Returns the code-computed stage and next unknowns. Fields: trigger, urgency, stated_goal, zip, year_built, sqft, home_type, owns_home, panel_amperage, panel_age_years, has_240v_garage, heating_fuel, has_central_ac, water_heater_fuel, cooking_fuel, dryer_fuel, has_solar, parking_type, intended_measures, measure_priority, income_bracket, budget_ceiling, financing_appetite, safety_flags, utility_name, rate_plan, water_heater_age_years, heating_age_years.",
+      description: "Record facts about the homeowner and home. Returns the code-computed stage and next unknowns. Fields: trigger, urgency, stated_goal, zip, year_built, sqft, home_type, owns_home, panel_amperage, panel_age_years, has_240v_garage, heating_fuel, has_central_ac, water_heater_fuel, cooking_fuel, dryer_fuel, has_solar, parking_type, intended_measures, measure_priority, income_bracket, budget_ceiling, financing_appetite, safety_flags, utility_name, rate_plan, baseline_territory, water_heater_age_years, heating_age_years.",
       inputSchema: {
         type: "object",
         properties: {
@@ -173,8 +183,27 @@ export function createAgent(ui = {}) {
       }),
     },
     {
+      name: "compare_my_rates",
+      description: "REAL rate comparison: prices the homeowner's own uploaded usage on each published PG&E residential plan (E-1, E-TOU-C, E-TOU-D, EV2-A, E-ELEC). Returns cost per plan over their data period, the best plan they qualify for, savings vs. their current plan (if STATE has rate_plan), and whether switching is worth it. Needs an uploaded usage file.",
+      inputSchema: { type: "object", properties: {} },
+      execute: wrap("compare_my_rates", () => {
+        const f = (k) => state.fields[k]?.value;
+        const tech = [];
+        if (f("trigger") === "bought_an_ev" || (f("intended_measures") || []).includes("evse")) tech.push("ev");
+        if (f("heating_fuel") === "heat_pump" || f("water_heater_fuel") === "heat_pump") tech.push("heat_pump");
+        const r = compareRates(state.tool.usage_profile, {
+          territory: f("baseline_territory"),
+          allElectric: ["electric_resistance", "heat_pump"].includes(f("heating_fuel")),
+          tech, currentPlan: f("rate_plan"),
+        });
+        state.tool.rate_comparison = r;
+        ui.onRates?.(r);
+        return { ...r, _summary: r.supported ? `best ${r.best_eligible}${r.saving_vs_current ? `, saves $${r.saving_vs_current}` : ""}` : "not supported" };
+      }),
+    },
+    {
       name: "compare_rate_plans",
-      description: "After access: estimated monthly cost on each rate plan with an EV, using the utility usage (simulated).",
+      description: "SIMULATED demo only, for homeowners with no uploaded usage: estimated monthly cost on each demo rate plan with an EV. If a usage file is uploaded, use compare_my_rates instead.",
       inputSchema: { type: "object", properties: { ev_kwh_per_day: { type: "number" }, charging_window: { type: "string", enum: ["after_midnight", "on_arrival_6pm"] } } },
       execute: wrap("compare_rate_plans", (i) => {
         needToken();
