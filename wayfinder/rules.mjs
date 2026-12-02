@@ -31,6 +31,10 @@ export const FIELDS = {
   income_bracket: E("below_80pct_area_median", "80_to_150pct", "above_150pct", "prefer_not_to_say"),
   budget_ceiling: { type: "number" },
   financing_appetite: E("cash", "loan", "on_bill", "unknown"),
+  utility_name: { type: "string" },
+  rate_plan: { type: "string" },
+  water_heater_age_years: { type: "number" },
+  heating_age_years: { type: "number" },
   safety_flags: { type: "list", values: ["knob_and_tube", "aluminum_branch_wiring", "recalled_panel", "fuse_box", "gas_smell", "scorch_or_burning_smell"] },
 };
 const TOOL_FIELDS = ["feasibility_findings", "incentives_surfaced", "rate_comparison", "sequence", "blockers", "actions_taken", "utility_access"];
@@ -74,12 +78,13 @@ export function applyUpdates(state, updates, now = new Date().toISOString()) {
   for (const u of updates || []) {
     try {
       const value = coerce(u.field, u.value);
-      const prov = ["stated_by_homeowner", "retrieved_from_tool", "inferred"].includes(u.provenance) ? u.provenance : "inferred";
+      const prov = ["stated_by_homeowner", "read_from_photo", "retrieved_from_tool", "inferred"].includes(u.provenance) ? u.provenance : "inferred";
       const prev = state.fields[u.field];
       const changed = prev && JSON.stringify(prev.value) !== JSON.stringify(value);
       if (changed) conflicts.push({ field: u.field, was: prev.value, was_provenance: prev.provenance, now: value });
-      if (prev && changed && prev.provenance === "stated_by_homeowner" && prov === "inferred") {
-        errors.push(`${u.field}: kept the homeowner's stated value; an inference can't overwrite it`);
+      const outranked = (prev?.provenance === "stated_by_homeowner" && (prov === "inferred" || prov === "read_from_photo")) || (prev?.provenance === "read_from_photo" && prov === "inferred");
+      if (prev && changed && outranked) {
+        errors.push(`${u.field}: kept the ${prev.provenance === "read_from_photo" ? "value read from their photo" : "homeowner's stated value"}; ${prov === "read_from_photo" ? "a photo reading" : "an inference"} can't overwrite it`);
         continue;
       }
       state.fields[u.field] = { value, provenance: prov, at: now, ...(u.source_url ? { source_url: u.source_url } : {}), ...(changed ? { previous: prev.value } : {}) };

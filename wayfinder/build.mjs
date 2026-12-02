@@ -5,9 +5,10 @@ const mods = [
   ["__core", "../core.mjs"],
   ["__rules", "./rules.mjs"],
   ["__interval", "./interval.mjs"],
+  ["__intake", "./intake.mjs"],
   ["__agent", "./agent.mjs"],
 ];
-const nameOf = { "../core.mjs": "__core", "./rules.mjs": "__rules", "./interval.mjs": "__interval", "./agent.mjs": "__agent" };
+const nameOf = { "../core.mjs": "__core", "./rules.mjs": "__rules", "./interval.mjs": "__interval", "./intake.mjs": "__intake", "./agent.mjs": "__agent" };
 let bundle = "";
 for (const [ns, path] of mods) {
   let src = readFileSync(here(path), "utf8");
@@ -20,5 +21,5 @@ for (const [ns, path] of mods) {
 const page = readFileSync(here("./page.html"), "utf8").replace("/*__BUNDLE__*/", () => bundle);
 mkdirSync(here("./dist/"), { recursive: true });
 writeFileSync(here("./dist/index.html"), page);
-writeFileSync(here("./dist/bundle.test.mjs"), bundle + "\nexport { __core, __rules, __interval, __agent };\n");
+writeFileSync(here("./dist/bundle.test.mjs"), bundle + "\nexport { __core, __rules, __interval, __intake, __agent };\n");
 console.log("built wayfinder/dist/index.html", page.length, "bytes");

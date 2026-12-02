@@ -69,6 +69,13 @@ aside h2{font-size:20px;margin-bottom:8px}
 .prov{font-size:11.5px;border-radius:999px;padding:1px 7px;white-space:nowrap}
 .p-stated{background:var(--ultra-bg);color:var(--ultra)}.p-inferred{background:var(--line);color:var(--soft)}.p-tool{background:var(--amber);color:var(--amber-ink)}
 .empty{font-size:13.5px;color:var(--soft)}
+.p-photo{background:var(--green);color:var(--green-ink)}
+.card.photo{border-color:var(--green-ink)}
+.pfacts{list-style:none;padding:0!important;display:grid;gap:6px}
+.pfacts label{display:flex;gap:8px;align-items:flex-start;cursor:pointer}
+.pfacts input{margin-top:5px;width:18px;height:18px;accent-color:var(--ultra)}
+.photopick{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.photopick input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
 .tools{font-size:13px;color:var(--soft);display:grid;gap:3px}
 .usage{display:grid;gap:8px;font-size:14px}
 .usage details{font-size:13.5px}.usage summary{cursor:pointer;color:var(--ultra)}
@@ -127,6 +134,12 @@ aside h2{font-size:20px;margin-bottom:8px}
     <div>
       <h2>Tools used</h2>
       <div class="tools" id="tools"><span class="empty">None yet.</span></div>
+    </div>
+    <div class="usage" id="photobox">
+      <h2>Start with photos</h2>
+      <p class="status" style="margin:0">A photo of your bill and of your water heater or furnace label tells Wayfinder most of what it needs.</p>
+      <div class="photopick"><label class="btn ghost" for="photofile">Add photos</label><input type="file" id="photofile" accept="image/*" multiple></div>
+      <p class="status" style="margin:0">Claude reads each photo once. Wayfinder keeps only the facts you approve, never names, addresses or account numbers.</p>
     </div>
     <div class="usage" id="usagebox">
       <h2>Add your real usage</h2>
@@ -636,6 +649,10 @@ const FIELDS = {
   income_bracket: E("below_80pct_area_median", "80_to_150pct", "above_150pct", "prefer_not_to_say"),
   budget_ceiling: { type: "number" },
   financing_appetite: E("cash", "loan", "on_bill", "unknown"),
+  utility_name: { type: "string" },
+  rate_plan: { type: "string" },
+  water_heater_age_years: { type: "number" },
+  heating_age_years: { type: "number" },
   safety_flags: { type: "list", values: ["knob_and_tube", "aluminum_branch_wiring", "recalled_panel", "fuse_box", "gas_smell", "scorch_or_burning_smell"] },
 };
 const TOOL_FIELDS = ["feasibility_findings", "incentives_surfaced", "rate_comparison", "sequence", "blockers", "actions_taken", "utility_access"];
@@ -679,12 +696,13 @@ function applyUpdates(state, updates, now = new Date().toISOString()) {
   for (const u of updates || []) {
     try {
       const value = coerce(u.field, u.value);
-      const prov = ["stated_by_homeowner", "retrieved_from_tool", "inferred"].includes(u.provenance) ? u.provenance : "inferred";
+      const prov = ["stated_by_homeowner", "read_from_photo", "retrieved_from_tool", "inferred"].includes(u.provenance) ? u.provenance : "inferred";
       const prev = state.fields[u.field];
       const changed = prev && JSON.stringify(prev.value) !== JSON.stringify(value);
       if (changed) conflicts.push({ field: u.field, was: prev.value, was_provenance: prev.provenance, now: value });
-      if (prev && changed && prev.provenance === "stated_by_homeowner" && prov === "inferred") {
-        errors.push(`${u.field}: kept the homeowner's stated value; an inference can't overwrite it`);
+      const outranked = (prev?.provenance === "stated_by_homeowner" && (prov === "inferred" || prov === "read_from_photo")) || (prev?.provenance === "read_from_photo" && prov === "inferred");
+      if (prev && changed && outranked) {
+        errors.push(`${u.field}: kept the ${prev.provenance === "read_from_photo" ? "value read from their photo" : "homeowner's stated value"}; ${prov === "read_from_photo" ? "a photo reading" : "an inference"} can't overwrite it`);
         continue;
       }
       state.fields[u.field] = { value, provenance: prov, at: now, ...(u.source_url ? { source_url: u.source_url } : {}), ...(changed ? { previous: prev.value } : {}) };
@@ -1127,6 +1145,145 @@ function analyzeUsage(rows) {
 
 return { parseCsv, parseEspiXml, parseGreenButton, analyzeUsage };
 })();
+const __intake = (() => {
+// Wayfinder: photo intake. Claude reads a bill or equipment-label photo and returns JSON;
+// this file decides what becomes a fact. Only whitelisted, non-identifying keys survive.
+// No LLM in this file.
+
+const PHOTO_PROMPT = `You are reading ONE photo a homeowner took for their home-energy agent. It is usually a utility bill or the label on a water heater, furnace, heat pump, air conditioner or electrical panel.
+
+Return ONLY a JSON object, no other text, in exactly this shape:
+{
+  "kind": "bill" | "equipment_label" | "other",
+  "readable": true | false,
+  "bill": {
+    "utility": string | null,
+    "rate_plan": string | null,
+    "service_zip": string | null,
+    "billing_days": number | null,
+    "electric_kwh": number | null,
+    "gas_therms": number | null,
+    "has_gas_service": true | false | null,
+    "solar_net_metering": true | false | null
+  } | null,
+  "label": {
+    "equipment": "water_heater" | "furnace" | "heat_pump" | "air_conditioner" | "electrical_panel" | "other",
+    "fuel": "gas" | "propane" | "electric" | "heat_pump" | "unknown",
+    "brand": string | null,
+    "model": string | null,
+    "manufacture_date": "YYYY-MM" | "YYYY" | null,
+    "date_source": "printed" | "serial_decoded" | "none",
+    "capacity": string | null,
+    "panel_amps": number | null
+  } | null,
+  "confidence": "high" | "medium" | "low",
+  "notes": string
+}
+
+Rules:
+- Copy only what you can read. Use null when a value is missing, blurry or cut off. Never guess a number.
+- NEVER include names, street addresses, account numbers, serial numbers, meter numbers or phone numbers anywhere, including notes.
+- service_zip: only the 5-digit ZIP of the service address.
+- rate_plan: the plan code or name exactly as printed, such as "E-TOU-C".
+- manufacture_date: use a printed manufacture date if there is one (date_source "printed"). If only a serial number is visible and you know how this brand encodes dates, decode it (date_source "serial_decoded"). Otherwise null and "none".
+- fuel for a water heater or furnace: "gas" if it shows gas input (BTU/h, natural gas), "electric" if it shows only watts or kW elements, "heat_pump" if it says heat pump.
+- panel_amps: the main breaker or panel rating in amps, only for an electrical panel.
+- notes: at most one short sentence about anything unclear.`;
+
+const EQUIPMENT = ["water_heater", "furnace", "heat_pump", "air_conditioner", "electrical_panel", "other"];
+const FUELS = ["gas", "propane", "electric", "heat_pump", "unknown"];
+const str = (v, max = 60) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null);
+const num = (v, lo, hi) => (typeof v === "number" && isFinite(v) && v >= lo && v <= hi ? v : null);
+// Anything that looks like an ID (long digit runs) is dropped, even from free text.
+const scrub = (s) => (s && /\d{6,}/.test(s.replace(/[\s-]/g, "")) ? null : s);
+
+function parseModelJson(text) {
+  const t = String(text || "");
+  const a = t.indexOf("{"), b = t.lastIndexOf("}");
+  if (a < 0 || b <= a) throw new Error("The reader didn't return JSON.");
+  return JSON.parse(t.slice(a, b + 1));
+}
+
+function ageYears(date, today = new Date()) {
+  const m = /^(\d{4})(?:-(\d{2}))?$/.exec(String(date || ""));
+  if (!m) return null;
+  const y = +m[1], mo = m[2] ? +m[2] : 6;
+  if (y < 1950 || mo < 1 || mo > 12) return null;
+  const months = (today.getFullYear() - y) * 12 + (today.getMonth() + 1 - mo);
+  if (months < 0) return null;
+  return Math.floor(months / 12);
+}
+
+const PHOTO = "read_from_photo";
+
+// raw (model JSON) -> { kind, facts[], details, warnings[] }
+function normalizeReading(raw, today = new Date()) {
+  const out = { kind: "other", facts: [], details: {}, warnings: [] };
+  if (!raw || typeof raw !== "object") { out.warnings.push("Couldn't read this photo."); return out; }
+  const conf = ["high", "medium", "low"].includes(raw.confidence) ? raw.confidence : "low";
+  out.confidence = conf;
+  if (raw.readable === false) { out.warnings.push("This photo is too blurry or cut off to read. Try again in better light."); return out; }
+  const add = (field, value, note, prov = PHOTO) => out.facts.push({ field, value, note, provenance: prov, checked: conf !== "low" && prov === PHOTO });
+
+  if (raw.kind === "bill" && raw.bill && typeof raw.bill === "object") {
+    out.kind = "bill";
+    const b = raw.bill;
+    const d = {
+      utility: scrub(str(b.utility)),
+      rate_plan: scrub(str(b.rate_plan, 30)),
+      billing_days: num(b.billing_days, 20, 40),
+      electric_kwh: num(b.electric_kwh, 0, 20000),
+      gas_therms: num(b.gas_therms, 0, 2000),
+      has_gas_service: typeof b.has_gas_service === "boolean" ? b.has_gas_service : null,
+    };
+    out.details = d;
+    if (d.utility) add("utility_name", d.utility, "from your bill");
+    if (d.rate_plan) add("rate_plan", d.rate_plan, "from your bill");
+    const zip = typeof b.service_zip === "string" && /^\d{5}$/.test(b.service_zip.trim()) ? b.service_zip.trim() : null;
+    if (zip) add("zip", zip, "service address ZIP only");
+    if (b.solar_net_metering === true) add("has_solar", true, "your bill shows net metering");
+    if (d.billing_days && d.electric_kwh != null) d.avg_daily_kwh = Math.round((d.electric_kwh / d.billing_days) * 10) / 10;
+    if (!out.facts.length) out.warnings.push("I couldn't find the rate plan or ZIP on this bill. The first page usually has both.");
+    return out;
+  }
+
+  if (raw.kind === "equipment_label" && raw.label && typeof raw.label === "object") {
+    out.kind = "equipment_label";
+    const l = raw.label;
+    const eq = EQUIPMENT.includes(l.equipment) ? l.equipment : "other";
+    const fuel = FUELS.includes(l.fuel) ? l.fuel : "unknown";
+    const dateSrc = ["printed", "serial_decoded"].includes(l.date_source) ? l.date_source : "none";
+    const age = dateSrc === "none" ? null : ageYears(l.manufacture_date, today);
+    const d = { equipment: eq, fuel, brand: scrub(str(l.brand, 40)), model: scrub(str(l.model, 40)), capacity: scrub(str(l.capacity, 40)), manufacture_date: age == null ? null : l.manufacture_date, date_source: dateSrc };
+    out.details = d;
+    const ageProv = dateSrc === "printed" ? PHOTO : "inferred";
+    const ageNote = dateSrc === "printed" ? "date printed on the label" : "decoded from the serial number, please check";
+    if (eq === "water_heater") {
+      const f = { gas: "gas", electric: "electric_resistance", heat_pump: "heat_pump" }[fuel];
+      if (f) add("water_heater_fuel", f, "from the label");
+      if (age != null) add("water_heater_age_years", age, ageNote, ageProv);
+    } else if (eq === "furnace" || eq === "heat_pump") {
+      const f = eq === "heat_pump" ? "heat_pump" : { gas: "gas", propane: "propane", electric: "electric_resistance" }[fuel];
+      if (f) add("heating_fuel", f, "from the label");
+      if (eq === "heat_pump") add("has_central_ac", true, "heat pumps also cool");
+      if (age != null) add("heating_age_years", age, ageNote, ageProv);
+    } else if (eq === "air_conditioner") {
+      add("has_central_ac", true, "from the label");
+    } else if (eq === "electrical_panel") {
+      const amps = num(l.panel_amps, 30, 400);
+      if (amps) add("panel_amperage", amps, "panel rating on the label");
+      if (age != null) add("panel_age_years", age, ageNote, ageProv);
+    }
+    if (age == null && eq !== "air_conditioner" && eq !== "other") out.warnings.push("No manufacture date was readable. A close photo of the sticker with the serial number often has it.");
+    return out;
+  }
+
+  out.warnings.push("This doesn't look like a bill or an equipment label.");
+  return out;
+}
+
+return { PHOTO_PROMPT, parseModelJson, ageYears, normalizeReading };
+})();
 const __agent = (() => {
 // Wayfinder agent: instructions + tools. Model-agnostic: `createAgent` takes UI hooks and
 // returns { instructions(), tools, state }. The page passes tools to Claude via `sample`;
@@ -1169,6 +1326,12 @@ CONTRACTORS
 - Before that stage, don't suggest contractors; say what's left first.
 - Never name, rank or recommend specific companies. Suggest getting 3 quotes and checking the license themselves.
 
+PHOTOS
+- Facts with provenance "read_from_photo" were read from the homeowner's own bill or equipment-label photos and confirmed by them. Treat them like stated facts and never ask for them again.
+- "inferred" equipment ages were decoded from a serial number. Mention once that they're estimates.
+- Equipment age matters for planning ahead, but never quote typical lifespans, failure odds or replacement costs; you have no verified source for them.
+- If they haven't added photos and you need the rate plan, ZIP, heating or water-heater fuel, you may suggest once: "You can add a photo of your bill or your water heater label on the right."
+
 REAL USAGE DATA
 - The homeowner may upload their own utility usage file. Its summary appears in TOOL_FINDINGS as usage. When it's there, prefer it over guesses: call get_my_usage_profile, then run estimate_panel_load again, and say which numbers came from their data and which from questions.
 - If the measured result and the estimate disagree, explain the difference in one or two plain sentences. When the measured result is primary, lead with it.
@@ -1202,7 +1365,7 @@ function createAgent(ui = {}) {
   const tools = [
     {
       name: "update_state",
-      description: "Record facts about the homeowner and home. Returns the code-computed stage and next unknowns. Fields: trigger, urgency, stated_goal, zip, year_built, sqft, home_type, owns_home, panel_amperage, panel_age_years, has_240v_garage, heating_fuel, has_central_ac, water_heater_fuel, cooking_fuel, dryer_fuel, has_solar, parking_type, intended_measures, measure_priority, income_bracket, budget_ceiling, financing_appetite, safety_flags.",
+      description: "Record facts about the homeowner and home. Returns the code-computed stage and next unknowns. Fields: trigger, urgency, stated_goal, zip, year_built, sqft, home_type, owns_home, panel_amperage, panel_age_years, has_240v_garage, heating_fuel, has_central_ac, water_heater_fuel, cooking_fuel, dryer_fuel, has_solar, parking_type, intended_measures, measure_priority, income_bracket, budget_ceiling, financing_appetite, safety_flags, utility_name, rate_plan, water_heater_age_years, heating_age_years.",
       inputSchema: {
         type: "object",
         properties: {
@@ -1377,7 +1540,7 @@ return { INSTRUCTIONS, createAgent };
 
 
 const STAGE_LABELS = { CURIOUS: "Exploring", SCOPING: "What you want to do", FEASIBILITY: "Can your home handle it?", ECONOMICS: "What it costs and what helps", SEQUENCING: "What order", READY_TO_ACT: "Ready to act" };
-const LABELS = { trigger: "What brought you here", urgency: "Urgency", stated_goal: "Goal", zip: "ZIP", year_built: "Year built", sqft: "Square feet", home_type: "Home type", owns_home: "Owns home", panel_amperage: "Panel (amps)", panel_age_years: "Panel age", has_240v_garage: "240 V in garage", heating_fuel: "Heating", has_central_ac: "Central AC", water_heater_fuel: "Water heater", cooking_fuel: "Cooking", dryer_fuel: "Dryer", has_solar: "Solar", parking_type: "Parking", intended_measures: "Wants to do", measure_priority: "Their order", income_bracket: "Income range", budget_ceiling: "Budget", financing_appetite: "Paying with", safety_flags: "Safety flags" };
+const LABELS = { trigger: "What brought you here", urgency: "Urgency", stated_goal: "Goal", zip: "ZIP", year_built: "Year built", sqft: "Square feet", home_type: "Home type", owns_home: "Owns home", panel_amperage: "Panel (amps)", panel_age_years: "Panel age", has_240v_garage: "240 V in garage", heating_fuel: "Heating", has_central_ac: "Central AC", water_heater_fuel: "Water heater", cooking_fuel: "Cooking", dryer_fuel: "Dryer", has_solar: "Solar", parking_type: "Parking", intended_measures: "Wants to do", measure_priority: "Their order", income_bracket: "Income range", budget_ceiling: "Budget", financing_appetite: "Paying with", safety_flags: "Safety flags", utility_name: "Utility", rate_plan: "Rate plan", water_heater_age_years: "Water heater age (years)", heating_age_years: "Heating system age (years)" };
 const STARTERS = ["I just bought an EV", "My furnace died", "We just bought a house", "Our bills are too high", "Just curious about heat pumps"];
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -1407,8 +1570,8 @@ function renderSide() {
   $("term").innerHTML = st.stage === "BLOCKED" ? `<div class="term"><b>Stopped:</b> ${esc(st.reason || "")}</div>` : st.stage === "ESCALATED" ? `<div class="term esc"><b>Handed to a person:</b> ${esc(st.reason || "")}</div>` : "";
   const f = agent.state.fields, keys = Object.keys(f);
   $("facts").innerHTML = keys.length ? keys.map((k) => {
-    const p = f[k].provenance, cls = p === "stated_by_homeowner" ? "p-stated" : p === "retrieved_from_tool" ? "p-tool" : "p-inferred";
-    const lbl = p === "stated_by_homeowner" ? "you said" : p === "retrieved_from_tool" ? "from a tool" : "guessed";
+    const p = f[k].provenance, cls = p === "stated_by_homeowner" ? "p-stated" : p === "read_from_photo" ? "p-photo" : p === "retrieved_from_tool" ? "p-tool" : "p-inferred";
+    const lbl = p === "stated_by_homeowner" ? "you said" : p === "read_from_photo" ? "your photo" : p === "retrieved_from_tool" ? "from a tool" : "guessed";
     return `<div class="fact"><span>${esc(LABELS[k] || k)}: <b>${esc(nice(f[k].value))}</b>${f[k].previous !== undefined ? ` <span class="status">(was ${esc(nice(f[k].previous))})</span>` : ""}</span><span class="prov ${cls}">${lbl}</span></div>`;
   }).join("") : `<p class="empty">Nothing yet. Everything it learns shows here, with where it came from.</p>`;
   if (agent.state.tool.usage_profile) {
@@ -1475,6 +1638,7 @@ function newRun() {
   run = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), started: new Date().toISOString(), transcript: [], tools: [], events: [], stages: [], feedback: null, usage: null };
   $("chat").innerHTML = "";
   addMsg("bot", md("Hi, I'm Wayfinder. Tell me what's going on with your home or your energy plans, and I'll help you figure out the next step.\n\nYou can type in your own words, or pick one below."));
+  if (!savedHome?.fields) photoPrompt();
   $("chips").innerHTML = STARTERS.map((s) => `<button class="chip" type="button">${esc(s)}</button>`).join("");
   rating = 0; drawStars(); $("fb").value = ""; $("fbstatus").textContent = ""; $("usagecard").innerHTML = "";
   renderSide();
@@ -1585,6 +1749,81 @@ $("usagecard").addEventListener("click", (e) => {
   $("usagecard").innerHTML = `<p class="status">Removed. Wayfinder will use estimates again.</p>`;
   renderSide(); queueSave();
 });
+
+// ---------------------------------------------------------------- photo intake
+let intakeStart = null;
+function photoPrompt() {
+  const el = addEl(`<div class="card photo"><h3>Fastest start: two photos</h3><p class="small">Snap your latest energy bill and the label on your water heater or furnace. I'll read them and show you what I found before I keep anything.</p><div class="photopick"><label class="btn" for="photofile2">Add photos</label><input type="file" id="photofile2" accept="image/*" multiple><span class="small">or just type below</span></div></div>`);
+  el.querySelector("input").addEventListener("change", (e) => { onPhotos([...e.target.files]); e.target.value = ""; });
+}
+async function prepImage(file) {
+  let bmp;
+  try { bmp = await createImageBitmap(file); } catch { throw new Error(`Couldn't open ${file.name}. Try a JPEG or PNG photo.`); }
+  const scale = Math.min(1, 1568 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement("canvas");
+  c.width = Math.round(bmp.width * scale); c.height = Math.round(bmp.height * scale);
+  c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+  bmp.close?.();
+  // Re-encoding drops the photo's metadata (location, device).
+  return await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error("Couldn't prepare the photo."))), "image/jpeg", 0.85));
+}
+async function readPhoto(file) {
+  const blob = await prepImage(file);
+  const res = await sample(__intake.PHOTO_PROMPT, { images: [blob], modelTier: "default", cache: false });
+  return __intake.normalizeReading(__intake.parseModelJson(res.text));
+}
+const KIND_LABEL = { bill: "Your bill", equipment_label: "Equipment label", other: "Photo" };
+async function onPhotos(files) {
+  files = files.filter(Boolean).slice(0, 4);
+  if (!files.length) return;
+  if (!sample) { addMsg("bot", md("Photo reading only works when this page is open on **claude.ai** and you're signed in.")); return; }
+  let canSee = false;
+  try { canSee = !!(await sample.limits?.())?.images; } catch {}
+  if (!canSee) { addMsg("bot", md("Photo reading isn't available here yet. You can type the details instead.")); run.events.push({ type: "intake_unavailable", t: Date.now() }); return; }
+  intakeStart ??= Date.now();
+  run.events.push({ type: "intake_started", photos: files.length, t: Date.now() });
+  const card = addEl(`<div class="card photo"><h3>Reading ${files.length} photo${files.length > 1 ? "s" : ""}…</h3><p class="small">This takes a few seconds each.</p></div>`);
+  const readings = [];
+  for (const f of files) {
+    try { readings.push(await readPhoto(f)); }
+    catch (e) {
+      readings.push({ kind: "other", facts: [], details: {}, warnings: [e?.code === "rate_limited" ? "I'm being rate-limited. Wait a minute and try again." : e?.code === "not_granted" ? "Claude access wasn't granted for this page." : (e.message || "Couldn't read this photo.")] });
+      run.events.push({ type: "intake_error", code: e?.code || "parse", t: Date.now() });
+    }
+  }
+  renderReadings(card, readings);
+}
+function renderReadings(card, readings) {
+  const all = [];
+  const blocks = readings.map((r) => {
+    const items = r.facts.map((f) => {
+      const i = all.push(f) - 1;
+      const chip = f.provenance === "read_from_photo" ? `<span class="prov p-photo">read</span>` : `<span class="prov p-inferred">estimate</span>`;
+      return `<li><label><input type="checkbox" data-i="${i}" ${f.checked ? "checked" : ""}><span><b>${esc(LABELS[f.field] || f.field)}:</b> ${esc(nice(f.value))} ${chip}<br><span class="small">${esc(f.note)}</span></span></label></li>`;
+    }).join("");
+    const d = r.details || {};
+    const extra = r.kind === "bill" && d.avg_daily_kwh != null ? `<p class="small">About ${esc(d.avg_daily_kwh)} kWh a day this bill period.</p>` : r.kind === "equipment_label" && (d.brand || d.capacity) ? `<p class="small">${esc([d.brand, d.capacity].filter(Boolean).join(" · "))}</p>` : "";
+    return `<p style="margin:10px 0 2px"><b>${esc(KIND_LABEL[r.kind])}</b>${r.confidence === "low" ? ` <span class="small">(hard to read, so nothing is pre-checked)</span>` : ""}</p>${items ? `<ul class="pfacts">${items}</ul>` : ""}${extra}${r.warnings.map((w) => `<p class="small">${esc(w)}</p>`).join("")}`;
+  }).join("");
+  card.innerHTML = `<h3>Here's what I read</h3><p class="small">Uncheck anything that's wrong. I keep only what's checked.</p>${blocks}
+    <div class="photopick" style="margin-top:10px">${all.length ? `<button class="btn" type="button" data-ok>Looks right, use these</button>` : ""}<label class="btn ghost" for="photofile3">Add another photo</label><input type="file" id="photofile3" accept="image/*" multiple></div>`;
+  card.querySelector("input[type=file]").addEventListener("change", (e) => { onPhotos([...e.target.files]); e.target.value = ""; });
+  const ok = card.querySelector("[data-ok]");
+  if (!ok) return;
+  ok.addEventListener("click", () => {
+    const boxes = [...card.querySelectorAll("input[type=checkbox]")];
+    const keep = boxes.filter((b) => b.checked).map((b) => all[+b.dataset.i]);
+    const r = __rules.applyUpdates(agent.state, keep.map((f) => ({ field: f.field, value: f.value, provenance: f.provenance })));
+    boxes.forEach((b) => (b.disabled = true)); ok.disabled = true; ok.textContent = `Saved ${r.applied.length} fact${r.applied.length === 1 ? "" : "s"}`;
+    if (r.errors.length) card.insertAdjacentHTML("beforeend", `<p class="small">${esc(r.errors.join(" "))}</p>`);
+    const seconds = intakeStart ? Math.round((Date.now() - intakeStart) / 1000) : null;
+    run.events.push({ type: "intake_done", seconds, kept: r.applied, rejected: boxes.filter((b) => !b.checked).map((b) => all[+b.dataset.i].field), t: Date.now() });
+    intakeStart = null;
+    renderSide(); queueSave();
+    if (r.applied.length && !busy && __rules.stageOf(agent.state).stage !== "ESCALATED") send("I just added photos of my bill and equipment.");
+  });
+}
+$("photofile").addEventListener("change", (e) => { onPhotos([...e.target.files]); e.target.value = ""; });
 
 function homeLine(f) {
   const v = (k) => f[k]?.value;

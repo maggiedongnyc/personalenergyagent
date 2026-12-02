@@ -69,6 +69,13 @@ aside h2{font-size:20px;margin-bottom:8px}
 .prov{font-size:11.5px;border-radius:999px;padding:1px 7px;white-space:nowrap}
 .p-stated{background:var(--ultra-bg);color:var(--ultra)}.p-inferred{background:var(--line);color:var(--soft)}.p-tool{background:var(--amber);color:var(--amber-ink)}
 .empty{font-size:13.5px;color:var(--soft)}
+.p-photo{background:var(--green);color:var(--green-ink)}
+.card.photo{border-color:var(--green-ink)}
+.pfacts{list-style:none;padding:0!important;display:grid;gap:6px}
+.pfacts label{display:flex;gap:8px;align-items:flex-start;cursor:pointer}
+.pfacts input{margin-top:5px;width:18px;height:18px;accent-color:var(--ultra)}
+.photopick{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.photopick input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
 .tools{font-size:13px;color:var(--soft);display:grid;gap:3px}
 .usage{display:grid;gap:8px;font-size:14px}
 .usage details{font-size:13.5px}.usage summary{cursor:pointer;color:var(--ultra)}
@@ -128,6 +135,12 @@ aside h2{font-size:20px;margin-bottom:8px}
       <h2>Tools used</h2>
       <div class="tools" id="tools"><span class="empty">None yet.</span></div>
     </div>
+    <div class="usage" id="photobox">
+      <h2>Start with photos</h2>
+      <p class="status" style="margin:0">A photo of your bill and of your water heater or furnace label tells Wayfinder most of what it needs.</p>
+      <div class="photopick"><label class="btn ghost" for="photofile">Add photos</label><input type="file" id="photofile" accept="image/*" multiple></div>
+      <p class="status" style="margin:0">Claude reads each photo once. Wayfinder keeps only the facts you approve, never names, addresses or account numbers.</p>
+    </div>
     <div class="usage" id="usagebox">
       <h2>Add your real usage</h2>
       <p class="status" style="margin:0">Optional. Lets Wayfinder check your panel with your real numbers instead of estimates.</p>
@@ -153,7 +166,7 @@ aside h2{font-size:20px;margin-bottom:8px}
 /*__BUNDLE__*/
 
 const STAGE_LABELS = { CURIOUS: "Exploring", SCOPING: "What you want to do", FEASIBILITY: "Can your home handle it?", ECONOMICS: "What it costs and what helps", SEQUENCING: "What order", READY_TO_ACT: "Ready to act" };
-const LABELS = { trigger: "What brought you here", urgency: "Urgency", stated_goal: "Goal", zip: "ZIP", year_built: "Year built", sqft: "Square feet", home_type: "Home type", owns_home: "Owns home", panel_amperage: "Panel (amps)", panel_age_years: "Panel age", has_240v_garage: "240 V in garage", heating_fuel: "Heating", has_central_ac: "Central AC", water_heater_fuel: "Water heater", cooking_fuel: "Cooking", dryer_fuel: "Dryer", has_solar: "Solar", parking_type: "Parking", intended_measures: "Wants to do", measure_priority: "Their order", income_bracket: "Income range", budget_ceiling: "Budget", financing_appetite: "Paying with", safety_flags: "Safety flags" };
+const LABELS = { trigger: "What brought you here", urgency: "Urgency", stated_goal: "Goal", zip: "ZIP", year_built: "Year built", sqft: "Square feet", home_type: "Home type", owns_home: "Owns home", panel_amperage: "Panel (amps)", panel_age_years: "Panel age", has_240v_garage: "240 V in garage", heating_fuel: "Heating", has_central_ac: "Central AC", water_heater_fuel: "Water heater", cooking_fuel: "Cooking", dryer_fuel: "Dryer", has_solar: "Solar", parking_type: "Parking", intended_measures: "Wants to do", measure_priority: "Their order", income_bracket: "Income range", budget_ceiling: "Budget", financing_appetite: "Paying with", safety_flags: "Safety flags", utility_name: "Utility", rate_plan: "Rate plan", water_heater_age_years: "Water heater age (years)", heating_age_years: "Heating system age (years)" };
 const STARTERS = ["I just bought an EV", "My furnace died", "We just bought a house", "Our bills are too high", "Just curious about heat pumps"];
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -183,8 +196,8 @@ function renderSide() {
   $("term").innerHTML = st.stage === "BLOCKED" ? `<div class="term"><b>Stopped:</b> ${esc(st.reason || "")}</div>` : st.stage === "ESCALATED" ? `<div class="term esc"><b>Handed to a person:</b> ${esc(st.reason || "")}</div>` : "";
   const f = agent.state.fields, keys = Object.keys(f);
   $("facts").innerHTML = keys.length ? keys.map((k) => {
-    const p = f[k].provenance, cls = p === "stated_by_homeowner" ? "p-stated" : p === "retrieved_from_tool" ? "p-tool" : "p-inferred";
-    const lbl = p === "stated_by_homeowner" ? "you said" : p === "retrieved_from_tool" ? "from a tool" : "guessed";
+    const p = f[k].provenance, cls = p === "stated_by_homeowner" ? "p-stated" : p === "read_from_photo" ? "p-photo" : p === "retrieved_from_tool" ? "p-tool" : "p-inferred";
+    const lbl = p === "stated_by_homeowner" ? "you said" : p === "read_from_photo" ? "your photo" : p === "retrieved_from_tool" ? "from a tool" : "guessed";
     return `<div class="fact"><span>${esc(LABELS[k] || k)}: <b>${esc(nice(f[k].value))}</b>${f[k].previous !== undefined ? ` <span class="status">(was ${esc(nice(f[k].previous))})</span>` : ""}</span><span class="prov ${cls}">${lbl}</span></div>`;
   }).join("") : `<p class="empty">Nothing yet. Everything it learns shows here, with where it came from.</p>`;
   if (agent.state.tool.usage_profile) {
@@ -251,6 +264,7 @@ function newRun() {
   run = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), started: new Date().toISOString(), transcript: [], tools: [], events: [], stages: [], feedback: null, usage: null };
   $("chat").innerHTML = "";
   addMsg("bot", md("Hi, I'm Wayfinder. Tell me what's going on with your home or your energy plans, and I'll help you figure out the next step.\n\nYou can type in your own words, or pick one below."));
+  if (!savedHome?.fields) photoPrompt();
   $("chips").innerHTML = STARTERS.map((s) => `<button class="chip" type="button">${esc(s)}</button>`).join("");
   rating = 0; drawStars(); $("fb").value = ""; $("fbstatus").textContent = ""; $("usagecard").innerHTML = "";
   renderSide();
@@ -361,6 +375,81 @@ $("usagecard").addEventListener("click", (e) => {
   $("usagecard").innerHTML = `<p class="status">Removed. Wayfinder will use estimates again.</p>`;
   renderSide(); queueSave();
 });
+
+// ---------------------------------------------------------------- photo intake
+let intakeStart = null;
+function photoPrompt() {
+  const el = addEl(`<div class="card photo"><h3>Fastest start: two photos</h3><p class="small">Snap your latest energy bill and the label on your water heater or furnace. I'll read them and show you what I found before I keep anything.</p><div class="photopick"><label class="btn" for="photofile2">Add photos</label><input type="file" id="photofile2" accept="image/*" multiple><span class="small">or just type below</span></div></div>`);
+  el.querySelector("input").addEventListener("change", (e) => { onPhotos([...e.target.files]); e.target.value = ""; });
+}
+async function prepImage(file) {
+  let bmp;
+  try { bmp = await createImageBitmap(file); } catch { throw new Error(`Couldn't open ${file.name}. Try a JPEG or PNG photo.`); }
+  const scale = Math.min(1, 1568 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement("canvas");
+  c.width = Math.round(bmp.width * scale); c.height = Math.round(bmp.height * scale);
+  c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+  bmp.close?.();
+  // Re-encoding drops the photo's metadata (location, device).
+  return await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error("Couldn't prepare the photo."))), "image/jpeg", 0.85));
+}
+async function readPhoto(file) {
+  const blob = await prepImage(file);
+  const res = await sample(__intake.PHOTO_PROMPT, { images: [blob], modelTier: "default", cache: false });
+  return __intake.normalizeReading(__intake.parseModelJson(res.text));
+}
+const KIND_LABEL = { bill: "Your bill", equipment_label: "Equipment label", other: "Photo" };
+async function onPhotos(files) {
+  files = files.filter(Boolean).slice(0, 4);
+  if (!files.length) return;
+  if (!sample) { addMsg("bot", md("Photo reading only works when this page is open on **claude.ai** and you're signed in.")); return; }
+  let canSee = false;
+  try { canSee = !!(await sample.limits?.())?.images; } catch {}
+  if (!canSee) { addMsg("bot", md("Photo reading isn't available here yet. You can type the details instead.")); run.events.push({ type: "intake_unavailable", t: Date.now() }); return; }
+  intakeStart ??= Date.now();
+  run.events.push({ type: "intake_started", photos: files.length, t: Date.now() });
+  const card = addEl(`<div class="card photo"><h3>Reading ${files.length} photo${files.length > 1 ? "s" : ""}…</h3><p class="small">This takes a few seconds each.</p></div>`);
+  const readings = [];
+  for (const f of files) {
+    try { readings.push(await readPhoto(f)); }
+    catch (e) {
+      readings.push({ kind: "other", facts: [], details: {}, warnings: [e?.code === "rate_limited" ? "I'm being rate-limited. Wait a minute and try again." : e?.code === "not_granted" ? "Claude access wasn't granted for this page." : (e.message || "Couldn't read this photo.")] });
+      run.events.push({ type: "intake_error", code: e?.code || "parse", t: Date.now() });
+    }
+  }
+  renderReadings(card, readings);
+}
+function renderReadings(card, readings) {
+  const all = [];
+  const blocks = readings.map((r) => {
+    const items = r.facts.map((f) => {
+      const i = all.push(f) - 1;
+      const chip = f.provenance === "read_from_photo" ? `<span class="prov p-photo">read</span>` : `<span class="prov p-inferred">estimate</span>`;
+      return `<li><label><input type="checkbox" data-i="${i}" ${f.checked ? "checked" : ""}><span><b>${esc(LABELS[f.field] || f.field)}:</b> ${esc(nice(f.value))} ${chip}<br><span class="small">${esc(f.note)}</span></span></label></li>`;
+    }).join("");
+    const d = r.details || {};
+    const extra = r.kind === "bill" && d.avg_daily_kwh != null ? `<p class="small">About ${esc(d.avg_daily_kwh)} kWh a day this bill period.</p>` : r.kind === "equipment_label" && (d.brand || d.capacity) ? `<p class="small">${esc([d.brand, d.capacity].filter(Boolean).join(" · "))}</p>` : "";
+    return `<p style="margin:10px 0 2px"><b>${esc(KIND_LABEL[r.kind])}</b>${r.confidence === "low" ? ` <span class="small">(hard to read, so nothing is pre-checked)</span>` : ""}</p>${items ? `<ul class="pfacts">${items}</ul>` : ""}${extra}${r.warnings.map((w) => `<p class="small">${esc(w)}</p>`).join("")}`;
+  }).join("");
+  card.innerHTML = `<h3>Here's what I read</h3><p class="small">Uncheck anything that's wrong. I keep only what's checked.</p>${blocks}
+    <div class="photopick" style="margin-top:10px">${all.length ? `<button class="btn" type="button" data-ok>Looks right, use these</button>` : ""}<label class="btn ghost" for="photofile3">Add another photo</label><input type="file" id="photofile3" accept="image/*" multiple></div>`;
+  card.querySelector("input[type=file]").addEventListener("change", (e) => { onPhotos([...e.target.files]); e.target.value = ""; });
+  const ok = card.querySelector("[data-ok]");
+  if (!ok) return;
+  ok.addEventListener("click", () => {
+    const boxes = [...card.querySelectorAll("input[type=checkbox]")];
+    const keep = boxes.filter((b) => b.checked).map((b) => all[+b.dataset.i]);
+    const r = __rules.applyUpdates(agent.state, keep.map((f) => ({ field: f.field, value: f.value, provenance: f.provenance })));
+    boxes.forEach((b) => (b.disabled = true)); ok.disabled = true; ok.textContent = `Saved ${r.applied.length} fact${r.applied.length === 1 ? "" : "s"}`;
+    if (r.errors.length) card.insertAdjacentHTML("beforeend", `<p class="small">${esc(r.errors.join(" "))}</p>`);
+    const seconds = intakeStart ? Math.round((Date.now() - intakeStart) / 1000) : null;
+    run.events.push({ type: "intake_done", seconds, kept: r.applied, rejected: boxes.filter((b) => !b.checked).map((b) => all[+b.dataset.i].field), t: Date.now() });
+    intakeStart = null;
+    renderSide(); queueSave();
+    if (r.applied.length && !busy && __rules.stageOf(agent.state).stage !== "ESCALATED") send("I just added photos of my bill and equipment.");
+  });
+}
+$("photofile").addEventListener("change", (e) => { onPhotos([...e.target.files]); e.target.value = ""; });
 
 function homeLine(f) {
   const v = (k) => f[k]?.value;

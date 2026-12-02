@@ -39,6 +39,12 @@ CONTRACTORS
 - Before that stage, don't suggest contractors; say what's left first.
 - Never name, rank or recommend specific companies. Suggest getting 3 quotes and checking the license themselves.
 
+PHOTOS
+- Facts with provenance "read_from_photo" were read from the homeowner's own bill or equipment-label photos and confirmed by them. Treat them like stated facts and never ask for them again.
+- "inferred" equipment ages were decoded from a serial number. Mention once that they're estimates.
+- Equipment age matters for planning ahead, but never quote typical lifespans, failure odds or replacement costs; you have no verified source for them.
+- If they haven't added photos and you need the rate plan, ZIP, heating or water-heater fuel, you may suggest once: "You can add a photo of your bill or your water heater label on the right."
+
 REAL USAGE DATA
 - The homeowner may upload their own utility usage file. Its summary appears in TOOL_FINDINGS as usage. When it's there, prefer it over guesses: call get_my_usage_profile, then run estimate_panel_load again, and say which numbers came from their data and which from questions.
 - If the measured result and the estimate disagree, explain the difference in one or two plain sentences. When the measured result is primary, lead with it.
@@ -72,7 +78,7 @@ export function createAgent(ui = {}) {
   const tools = [
     {
       name: "update_state",
-      description: "Record facts about the homeowner and home. Returns the code-computed stage and next unknowns. Fields: trigger, urgency, stated_goal, zip, year_built, sqft, home_type, owns_home, panel_amperage, panel_age_years, has_240v_garage, heating_fuel, has_central_ac, water_heater_fuel, cooking_fuel, dryer_fuel, has_solar, parking_type, intended_measures, measure_priority, income_bracket, budget_ceiling, financing_appetite, safety_flags.",
+      description: "Record facts about the homeowner and home. Returns the code-computed stage and next unknowns. Fields: trigger, urgency, stated_goal, zip, year_built, sqft, home_type, owns_home, panel_amperage, panel_age_years, has_240v_garage, heating_fuel, has_central_ac, water_heater_fuel, cooking_fuel, dryer_fuel, has_solar, parking_type, intended_measures, measure_priority, income_bracket, budget_ceiling, financing_appetite, safety_flags, utility_name, rate_plan, water_heater_age_years, heating_age_years.",
       inputSchema: {
         type: "object",
         properties: {
