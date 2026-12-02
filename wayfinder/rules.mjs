@@ -325,12 +325,12 @@ const TRADE = {
 };
 const LABEL = { gas: "gas", electric_resistance: "electric resistance", heat_pump: "heat pump", propane: "propane", electric: "electric", induction: "induction", none: "none" };
 
-export function contractorKit(state) {
+export function contractorKit(state, opts = {}) {
   const st = stageOf(state);
   const emergency = v(state, "urgency") === "emergency";
-  if (!(st.stage === "READY_TO_ACT" || (emergency && st.stage !== "ESCALATED")))
+  if (!opts.planning && !(st.stage === "READY_TO_ACT" || (emergency && st.stage !== "ESCALATED")))
     throw new Error(`Not yet: the project is at ${st.stage}. Finish the earlier steps (panel check, money, order) before contacting contractors.`);
-  const measures = (v(state, "intended_measures") || []).filter((m) => TRADE[m]);
+  const measures = (opts.measures || v(state, "intended_measures") || []).filter((m) => TRADE[m]);
   const zip = v(state, "zip") || "";
   const inCA = /^9[0-6]\d{3}$/.test(zip);
   const trades = [...new Map(measures.map((m) => [TRADE[m].license, TRADE[m]])).values()];
@@ -347,6 +347,7 @@ export function contractorKit(state) {
   else if (pf) lines.push(`- Rough panel estimate (not measured): about ${pf.headroom_after_plan_amps} A of headroom after this project`);
   if (pf?.substitutions?.length && pf.fits_with_substitutions) lines.push(`- I'm open to options that avoid a panel upgrade, such as ${pf.substitutions[0].change.toLowerCase()}`);
   if (emergency) lines.push("- Timing: urgent, the current unit has failed");
+  else if (opts.planning) lines.push(`- Timing: planned replacement. The current unit still works${opts.age ? ` and is about ${opts.age} years old` : ""}, so I'd like to be ready before it fails`);
   lines.push("", "Could you include:", "- An itemized quote (equipment model, labor, permit, any electrical work)", "- Whether you'll pull the permit and schedule the inspection", "- Which rebates you're enrolled in and whether you file the paperwork", "- Your license number and earliest install date", "", "Thank you!");
   return {
     trades: trades.map((t) => ({ who: t.trade, license_class: t.license })),

@@ -110,71 +110,109 @@ aside h2{font-size:20px;margin-bottom:8px}
 .stars button[aria-pressed=true]{background:var(--ultra);color:#fff;border-color:var(--ultra)}
 .feedback textarea{min-height:70px}
 .status{font-size:13px;color:var(--soft)}
-@media(max-width:900px){.app{grid-template-columns:minmax(0,1fr);height:auto}.main{height:100svh;border-right:0}aside{border-top:1px solid var(--line)}}
+
 @media(prefers-reduced-motion:no-preference){.msg,.card{animation:in .25s ease}}
 @keyframes in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+
+/* agent board */
+.app{display:block;height:auto;max-width:1240px;margin:0 auto;padding:0 max(16px,3vw) 40px}
+header.top{padding:18px 0 12px;border-bottom:1px solid var(--line);display:grid;gap:8px}
+header.top .title p{margin:4px 0 0;color:var(--soft);font-size:14.5px}
+.board{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:18px;margin-top:18px;align-items:start}
+.col{display:grid;gap:16px}
+.panel{background:var(--bg);border:1px solid var(--line);border-radius:14px;padding:16px}
+.side .panel{background:var(--panel)}
+.panel h2{font-size:21px;margin-bottom:8px}
+.headline{margin:0 0 10px;color:var(--soft)}
+.needs{display:grid;gap:10px}
+.need{border:2px solid var(--ultra);border-radius:12px;padding:14px;display:grid;gap:8px}
+.need h3{font-size:18px}
+.need p{margin:0;font-size:14.5px}
+.need .acts{display:flex;gap:8px;flex-wrap:wrap}
+.need .src{font-size:12.5px;color:var(--soft)}
+.feed{display:grid;gap:12px}
+.feed .card{max-width:none;align-self:stretch}
+.did{list-style:none;margin:0;padding:0;display:grid;gap:6px;font-size:14.5px}
+.did li{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px}
+.did li::before{content:"✓";color:var(--green-ink);font-weight:700}
+#watch li::before{content:"◔";color:var(--soft)}
+.did time{display:block;font-size:12px;color:var(--soft)}
+.ask summary{display:flex;gap:10px;align-items:baseline;cursor:pointer;list-style:none}
+.ask summary::-webkit-details-marker{display:none}
+.ask summary h2{margin:0}
+.ask .chat{height:340px;flex:none;border:1px solid var(--line);border-radius:12px;margin-top:10px;padding:12px}
+.ask form.composer{padding:10px 0 0;border:0}
+.ask .chips{padding:8px 0 0}
+aside.side{background:none;padding:0;overflow:visible;display:grid}
+.app.dragging{outline:3px dashed var(--ultra);outline-offset:4px}
+@media(max-width:900px){.board{grid-template-columns:minmax(0,1fr)}}
 </style>
 </head>
 <body>
 <div class="app">
-  <section class="main" aria-label="Conversation">
-    <header>
-      <h1>Wayfinder</h1>
-      <p>A personal agent for home energy projects: an EV, a dead furnace, a new house, high bills.</p>
-      <div class="note"><b>Test version.</b> Your session is saved so it can be improved. Don't type your street address or account numbers. Utility actions here are simulated.</div>
-      <div class="addbar"><label class="btn" for="anyfile">Add your data</label><input type="file" id="anyfile" accept="image/*,.csv,.xml,.zip,text/csv,text/xml,application/xml" multiple><span class="status">A bill photo, an equipment label, or your usage file (.csv or .xml). You can also drop files here. Wayfinder reviews it right away.</span></div>
-    </header>
-    <div class="chat" id="chat" aria-live="polite"></div>
-    <div class="chips" id="chips"></div>
-    <form class="composer" id="composer">
-      <label for="input" style="position:absolute;left:-9999px">Message Wayfinder</label>
-      <label class="attach" for="chatfile" title="Attach a photo or usage file" aria-label="Attach a photo or usage file"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.4 11.1l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg></label>
-      <input type="file" id="chatfile" accept="image/*,.csv,.xml,.zip,text/csv,text/xml,application/xml" multiple style="position:absolute;width:1px;height:1px;opacity:0">
-      <textarea id="input" rows="1" placeholder="Type, paste or drop a photo or usage file…" disabled></textarea>
-      <button class="btn" id="send" type="submit" disabled>Send</button>
-    </form>
-  </section>
-  <aside aria-label="What Wayfinder knows">
-    <div>
-      <h2>Where you are</h2>
-      <ol class="trail" id="trail"></ol>
-      <div id="term"></div>
+  <header class="top">
+    <div class="title"><h1>Wayfinder</h1><p>Your personal home energy agent. It reviews your data, does the work, and asks you only for decisions.</p></div>
+    <div class="addbar"><label class="btn" for="anyfile">Add your data</label><input type="file" id="anyfile" accept="image/*,.csv,.xml,.zip,text/csv,text/xml,application/xml" multiple><span class="status">Bill or equipment-label photos, or your usage file (.csv or .xml). Paste or drop works too.</span></div>
+    <div class="note"><b>Test version.</b> Your session is saved so it can be improved. Don't type your street address or account numbers.</div>
+  </header>
+  <div class="board">
+    <div class="col">
+      <section class="panel needsbox" aria-labelledby="h-needs">
+        <h2 id="h-needs">Needs you</h2>
+        <p class="headline" id="headline"></p>
+        <div id="needs" class="needs"></div>
+      </section>
+      <section class="panel" aria-labelledby="h-feed" id="feedbox" hidden>
+        <h2 id="h-feed">Latest</h2>
+        <div id="feed" class="feed" aria-live="polite"></div>
+      </section>
+      <section class="panel" aria-labelledby="h-did">
+        <h2 id="h-did">What I did</h2>
+        <ul id="did" class="did"></ul>
+      </section>
+      <details class="panel ask" id="ask">
+        <summary><h2>Ask Wayfinder</h2><span class="status">Questions, or tell it something new</span></summary>
+        <div class="chat" id="chat" aria-live="polite"></div>
+        <div class="chips" id="chips"></div>
+        <form class="composer" id="composer">
+          <label for="input" style="position:absolute;left:-9999px">Message Wayfinder</label>
+          <label class="attach" for="chatfile" title="Attach a photo or usage file" aria-label="Attach a photo or usage file"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.4 11.1l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg></label>
+          <input type="file" id="chatfile" accept="image/*,.csv,.xml,.zip,text/csv,text/xml,application/xml" multiple style="position:absolute;width:1px;height:1px;opacity:0">
+          <textarea id="input" rows="1" placeholder="Type, paste or drop a photo or usage file…" disabled></textarea>
+          <button class="btn" id="send" type="submit" disabled>Send</button>
+        </form>
+      </details>
     </div>
-    <div>
-      <h2>What Wayfinder knows</h2>
-      <div class="facts" id="facts"><p class="empty">Nothing yet. Everything it learns shows here, with where it came from.</p></div>
-      <p class="status" style="margin:8px 0 0">Wayfinder remembers your home for next time. <button class="chip" type="button" id="forget" style="min-height:32px;padding:4px 10px">Forget my home</button></p>
-    </div>
-    <div>
-      <h2>Tools used</h2>
-      <div class="tools" id="tools"><span class="empty">None yet.</span></div>
-    </div>
-    <div class="usage" id="photobox">
-      <h2>Start with photos</h2>
-      <p class="status" style="margin:0">A photo of your bill and of your water heater or furnace label tells Wayfinder most of what it needs.</p>
-      <div class="photopick"><label class="btn ghost" for="photofile">Add photos</label><input type="file" id="photofile" accept="image/*" multiple></div>
-      <p class="status" style="margin:0">Claude reads each photo once. Wayfinder keeps only the facts you approve, never names, addresses or account numbers.</p>
-    </div>
-    <div class="usage" id="usagebox">
-      <h2>Add your real usage</h2>
-      <p class="status" style="margin:0">Lets Wayfinder compare rate plans on your real usage and check your panel with real numbers.</p>
-      <details><summary>How to download your usage file</summary><ol><li>Sign in to your utility account online.</li><li>Open your usage page (often called Usage or Energy use).</li><li>Choose <b>Green Button: Download My Data</b>.</li><li>Pick electric, 15-minute intervals if offered, the last 12 months, as CSV.</li><li>If you get a .zip file, open it and upload the .csv or .xml inside.</li></ol></details>
-      <div class="drop"><label for="usagefile" class="status">Upload a .csv or .xml file</label><br><input type="file" id="usagefile" accept=".csv,.xml,text/csv,text/xml,application/xml"></div>
-      <p class="status" style="margin:0">Your file is read only in this browser. Your name, address and account number are never sent or saved. Wayfinder sees a usage summary only.</p>
-      <div id="usagecard"></div>
-    </div>
-    <div class="feedback">
-      <h2>How did it do?</h2>
-      <div class="stars" id="stars" role="group" aria-label="Rating from 1 to 5"></div>
-      <label for="fb" class="status">What felt wrong, confusing or missing?</label>
-      <textarea id="fb" placeholder="Anything helps"></textarea>
-      <button class="btn ghost" id="sendfb" type="button">Save feedback</button>
-      <span class="status" id="fbstatus"></span>
-      <button class="btn warn" id="restart" type="button">Start over</button>
-    </div>
-  </aside>
+    <aside class="col side" aria-label="Your home">
+      <section class="panel">
+        <h2>Your home</h2>
+        <div class="facts" id="facts"><p class="empty">Nothing yet. Everything I learn shows here, with where it came from.</p></div>
+        <p class="status" style="margin:8px 0 0">I remember your home for next time. <button class="chip" type="button" id="forget" style="min-height:32px;padding:4px 10px">Forget my home</button></p>
+      </section>
+      <section class="panel">
+        <h2>Watching</h2>
+        <ul id="watch" class="did"></ul>
+      </section>
+      <section class="panel usage" id="usagebox">
+        <h2>Your usage</h2>
+        <div id="usagecard"></div>
+        <details id="howto"><summary>How to get your usage file</summary><ol><li>Sign in to your utility account online.</li><li>Open your usage page (often called Usage or Energy use).</li><li>Choose <b>Green Button: Download My Data</b>.</li><li>Pick electric, 15-minute intervals if offered, the last 12 months, as CSV.</li><li>If you get a .zip file, open it and add the .csv or .xml inside.</li></ol></details>
+        <input type="file" id="usagefile" accept=".csv,.xml,text/csv,text/xml,application/xml" hidden>
+        <p class="status" style="margin:0">Your file is read in this browser. Your name, address and account number are never sent or saved.</p>
+      </section>
+      <section class="panel feedback">
+        <h2>How did it do?</h2>
+        <div class="stars" id="stars" role="group" aria-label="Rating from 1 to 5"></div>
+        <label for="fb" class="status">What felt wrong, confusing or missing?</label>
+        <textarea id="fb" placeholder="Anything helps"></textarea>
+        <button class="btn ghost" id="sendfb" type="button">Save feedback</button>
+        <span class="status" id="fbstatus"></span>
+        <button class="btn warn" id="restart" type="button">Start over</button>
+      </section>
+    </aside>
+  </div>
+  <div hidden><ol id="trail"></ol><div id="term"></div><div id="tools"></div><input type="file" id="photofile"></div>
 </div>
-
 <script>
 {
 const __core = (() => {
@@ -957,12 +995,12 @@ const TRADE = {
 };
 const LABEL = { gas: "gas", electric_resistance: "electric resistance", heat_pump: "heat pump", propane: "propane", electric: "electric", induction: "induction", none: "none" };
 
-function contractorKit(state) {
+function contractorKit(state, opts = {}) {
   const st = stageOf(state);
   const emergency = v(state, "urgency") === "emergency";
-  if (!(st.stage === "READY_TO_ACT" || (emergency && st.stage !== "ESCALATED")))
+  if (!opts.planning && !(st.stage === "READY_TO_ACT" || (emergency && st.stage !== "ESCALATED")))
     throw new Error(`Not yet: the project is at ${st.stage}. Finish the earlier steps (panel check, money, order) before contacting contractors.`);
-  const measures = (v(state, "intended_measures") || []).filter((m) => TRADE[m]);
+  const measures = (opts.measures || v(state, "intended_measures") || []).filter((m) => TRADE[m]);
   const zip = v(state, "zip") || "";
   const inCA = /^9[0-6]\d{3}$/.test(zip);
   const trades = [...new Map(measures.map((m) => [TRADE[m].license, TRADE[m]])).values()];
@@ -979,6 +1017,7 @@ function contractorKit(state) {
   else if (pf) lines.push(`- Rough panel estimate (not measured): about ${pf.headroom_after_plan_amps} A of headroom after this project`);
   if (pf?.substitutions?.length && pf.fits_with_substitutions) lines.push(`- I'm open to options that avoid a panel upgrade, such as ${pf.substitutions[0].change.toLowerCase()}`);
   if (emergency) lines.push("- Timing: urgent, the current unit has failed");
+  else if (opts.planning) lines.push(`- Timing: planned replacement. The current unit still works${opts.age ? ` and is about ${opts.age} years old` : ""}, so I'd like to be ready before it fails`);
   lines.push("", "Could you include:", "- An itemized quote (equipment model, labor, permit, any electrical work)", "- Whether you'll pull the permit and schedule the inspection", "- Which rebates you're enrolled in and whether you file the paperwork", "- Your license number and earliest install date", "", "Thank you!");
   return {
     trades: trades.map((t) => ({ who: t.trade, license_class: t.license })),
@@ -1500,6 +1539,97 @@ function compareRates(usage, opts = {}) {
 
 return { RATES, planIdFrom, compareRates };
 })();
+const __brain = (() => {
+// Wayfinder: the agent's own review. Runs in code every time something changes, with no chat.
+// Turns what it knows into: what it did, what needs the homeowner (yes/no), and what it's watching.
+// No LLM in this file.
+
+const SOURCES = {
+  water_heater_age: { url: "https://www.energystar.gov/products/ask-the-experts/when-should-you-replace-your-water-heater", text: "ENERGY STAR suggests planning a replacement once a water heater is over 10 years old, before it becomes an emergency." },
+};
+const PLAN_LABEL = { "E-1": "E-1 (tiered)", "E-TOU-C": "E-TOU-C", "E-TOU-D": "E-TOU-D", "EV2-A": "EV2-A", "E-ELEC": "E-ELEC" };
+const SNOOZE_DAYS = 30;
+
+// What the agent should run on its own right now (the page executes these, then calls review again).
+function pendingWork(state) {
+  const work = [];
+  const u = state.tool.usage_profile;
+  const rc = state.tool.rate_comparison;
+  const plan = state.fields.rate_plan?.value || null;
+  if (u?.buckets && (!rc || rc._usage_to !== u.to || rc._plan !== plan || rc._territory !== (state.fields.baseline_territory?.value || null))) work.push("compare_rates");
+  return work;
+}
+
+function answered(state, id, now) {
+  const d = state.tool.decisions?.[id];
+  if (!d) return null;
+  if (d.answer === "no" && now - Date.parse(d.at) > SNOOZE_DAYS * 864e5) return null; // ask again after a snooze
+  return d;
+}
+
+function review(state, now = Date.now()) {
+  const f = (k) => state.fields[k]?.value;
+  const needs = [], watch = [], did = [...(state.tool.agent_log || [])].reverse();
+  const u = state.tool.usage_profile, rc = state.tool.rate_comparison;
+  const renter = f("owns_home") === false || f("home_type") === "rental";
+  const need = (n) => { if (!answered(state, n.id, now)) needs.push(n); };
+
+  // 1. Usage and rates
+  if (!u) {
+    need({ id: "connect_usage", title: "Let me check your rate plan with your real usage", why: "Download your usage file from your utility account and add it here. I'll price every plan on your actual usage right away.", yes: { label: "Add usage file", action: "pick_file" }, no: { label: "Not now" }, help: "download" });
+  } else if (!u.buckets) {
+    need({ id: "reupload_usage", title: "Add your usage file again", why: "I've learned to compare rate plans since you last added it, and I need the file once more to do that.", yes: { label: "Add usage file", action: "pick_file" }, no: { label: "Not now" } });
+  } else if (rc && rc.supported) {
+    const best = rc.plans.find((p) => p.id === rc.best_eligible);
+    const period = rc.period.full_year ? "a year" : `your ${rc.period.days} days of data`;
+    if (!rc.current_plan) {
+      need({ id: "which_plan", kind: "choice", title: "Which rate plan are you on?", why: `Then I can tell you exactly what switching would save. It's printed on your bill, or add a bill photo and I'll read it. Right now ${PLAN_LABEL[best.id]} looks cheapest for you.`, choices: Object.keys(PLAN_LABEL), yes: { label: "Add bill photo", action: "pick_file" }, no: { label: "Not sure" } });
+    } else if (rc.worth_switching && rc.best_eligible !== rc.current_plan) {
+      const amt = rc.saving_annual ?? rc.saving_vs_current;
+      need({ id: `switch_${rc.best_eligible}`, title: `Switch to ${PLAN_LABEL[rc.best_eligible]} and save about $${amt}${rc.saving_annual ? " a year" : ` over ${period}`}?`, why: `I priced your own usage on every plan. ${PLAN_LABEL[rc.current_plan]} would cost $${rc.plans.find((p) => p.id === rc.current_plan).cost} and ${PLAN_LABEL[rc.best_eligible]} $${best.cost} over ${period}. You make the switch in your utility account; I'll walk you through it.`, yes: { label: "Yes, show me how", action: "switch_steps", plan: rc.best_eligible }, no: { label: "Stay on my plan" } });
+    } else {
+      watch.push({ text: `Your rate plan. ${PLAN_LABEL[rc.current_plan]} is already your best option; I'll check again when you add newer usage.` });
+    }
+    const cheaperLocked = rc.plans.filter((p) => !p.eligible && p.cost < (rc.plans.find((x) => x.id === rc.current_plan) || best).cost);
+    if (cheaperLocked.length) {
+      const c = cheaperLocked[0], base = rc.plans.find((x) => x.id === rc.current_plan) || best;
+      watch.push({ text: `If you get an EV, home battery or heat pump, ${PLAN_LABEL[c.id]} becomes an option and would cost about $${base.cost - c.cost} less over ${period}.` });
+    }
+  } else if (rc && !rc.supported) {
+    watch.push({ text: rc.reason });
+  }
+
+  // 2. Equipment: ready before it breaks
+  if (renter) {
+    watch.push({ text: "Your water heater and heating belong to your landlord. If one breaks, I can draft the message to them." });
+  } else {
+    const wh = f("water_heater_age_years");
+    if (wh == null) {
+      need({ id: "wh_photo", title: "Add a photo of your water heater label", why: "I'll read its age and fuel. That's how I get you ready before it breaks, instead of rushing when it fails.", yes: { label: "Add photo", action: "pick_file" }, no: { label: "Not now" } });
+    } else if (wh >= 10) {
+      need({ id: "wh_ready", title: `Your water heater is about ${wh} years old. Get ready before it breaks?`, why: `${SOURCES.water_heater_age.text} I'll prepare a quote request and the questions to ask now, so if it fails it's one decision, not a week of calls.`, source: SOURCES.water_heater_age.url, yes: { label: "Yes, get me ready", action: "readiness_kit", measure: f("water_heater_fuel") === "gas" || !f("water_heater_fuel") ? "hpwh" : "hpwh", age: wh }, no: { label: "Not now" } });
+    } else {
+      watch.push({ text: `Your water heater, about ${wh} years old. I'll start getting you ready when it reaches 10.` });
+    }
+    const ht = f("heating_age_years");
+    if (ht != null) watch.push({ text: `Your heating system, about ${ht} years old.` });
+  }
+
+  const headline = needs.length === 0
+    ? (did.length ? "All caught up. Nothing needs you right now." : "Add your data and I'll get to work.")
+    : `${needs.length} thing${needs.length > 1 ? "s" : ""} need${needs.length > 1 ? "" : "s"} you.`;
+  return { headline, needs, did, watch };
+}
+
+function logDid(state, text, at = new Date().toISOString()) {
+  state.tool.agent_log = [...(state.tool.agent_log || []), { text, at }].slice(-30);
+}
+function decide(state, id, answer, at = new Date().toISOString()) {
+  state.tool.decisions = { ...(state.tool.decisions || {}), [id]: { answer, at } };
+}
+
+return { SOURCES, pendingWork, review, logDid, decide };
+})();
 const __agent = (() => {
 // Wayfinder agent: instructions + tools. Model-agnostic: `createAgent` takes UI hooks and
 // returns { instructions(), tools, state }. The page passes tools to Claude via `sample`;
@@ -1812,7 +1942,13 @@ let agent, history, sample = null, db = null, uid = null, run, busy = false, rat
 
 function scrollDown() { const c = $("chat"); c.scrollTop = c.scrollHeight; }
 function addMsg(cls, html) { const d = document.createElement("div"); d.className = "msg " + cls; d.innerHTML = html; $("chat").appendChild(d); scrollDown(); return d; }
-function addEl(html) { const w = document.createElement("div"); w.innerHTML = html; const el = w.firstElementChild; $("chat").appendChild(el); scrollDown(); return el; }
+function addEl(html) {
+  const w = document.createElement("div"); w.innerHTML = html; const el = w.firstElementChild;
+  if (el.classList.contains("toolline")) { $("chat").appendChild(el); scrollDown(); return el; }
+  $("feedbox").hidden = false; $("feed").prepend(el);
+  if (!$("ask").open) el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  return el;
+}
 
 function renderSide() {
   const st = __rules.stageOf(agent.state);
@@ -1829,6 +1965,7 @@ function renderSide() {
     const u = agent.state.tool.usage_profile;
     $("facts").insertAdjacentHTML("afterbegin", `<div class="fact"><span>Real usage: <b>${esc(u.days_covered)} days, peak ${esc(u.peak_kw)} kW</b></span><span class="prov p-tool">your file</span></div>`);
   }
+  renderBoard();
   const t = agent.state.tool.actions_taken;
   $("tools").innerHTML = t.length ? t.slice(-8).map((a) => `<span>${a.ok ? "✓" : "✗"} ${esc(a.name)}${a.summary ? ` · ${esc(a.summary)}` : ""}</span>`).join("") : `<span class="empty">None yet.</span>`;
 }
@@ -1887,7 +2024,8 @@ const ui = {
       const tag = p.id === r.best_eligible ? " · best for you" : p.id === r.current_plan ? " · your plan" : !p.eligible ? " · needs EV, battery or heat pump" : "";
       return `<div class="rate ${p.id === r.best_eligible ? "best" : p.id === r.current_plan ? "cur" : ""} ${p.eligible ? "" : "na"}"><span>${esc(p.name)}<span class="small">${esc(tag)}</span></span><b>$${esc(val)}${range}</b><span class="bar"><i style="width:${Math.round((p.cost / max) * 100)}%"></i></span></div>`;
     }).join("");
-    addEl(`<div class="card photo"><h3>Your usage on each rate plan</h3><p class="small">Estimated electricity cost ${esc(per)}, using your own data and published PG&E rates.</p><div class="rates">${rows}</div><details class="small"><summary>How this was calculated</summary><ul>${r.assumptions.map((a) => `<li>${esc(a)}</li>`).join("")}</ul></details></div>`);
+    document.getElementById("ratescard")?.remove();
+    addEl(`<div class="card photo" id="ratescard"><h3>Your usage on each rate plan</h3><p class="small">Estimated electricity cost ${esc(per)}, using your own data and published PG&E rates.</p><div class="rates">${rows}</div><details class="small"><summary>How this was calculated</summary><ul>${r.assumptions.map((a) => `<li>${esc(a)}</li>`).join("")}</ul></details></div>`);
     run.events.push({ type: "rates_compared", best: r.best_eligible, current: r.current_plan, saving: r.saving_vs_current, t: Date.now() });
   },
   onEscalate({ reason, summary, state }) {
@@ -1902,11 +2040,12 @@ function newRun() {
   run = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), started: new Date().toISOString(), transcript: [], tools: [], events: [], stages: [], feedback: null, usage: null };
   $("chat").innerHTML = "";
   addMsg("bot", md("Hi, I'm Wayfinder. Tell me what's going on with your home or your energy plans, and I'll help you figure out the next step.\n\nYou can type in your own words, or pick one below."));
-  if (!savedHome?.fields) photoPrompt();
+  $("feed").innerHTML = ""; $("feedbox").hidden = true;
   $("chips").innerHTML = STARTERS.map((s) => `<button class="chip" type="button">${esc(s)}</button>`).join("");
   rating = 0; drawStars(); $("fb").value = ""; $("fbstatus").textContent = ""; $("usagecard").innerHTML = "";
   renderSide();
   restoreHome();
+  refresh();
 }
 
 function queueSave() {
@@ -1927,7 +2066,8 @@ function save() {
       runs.push(JSON.parse(JSON.stringify(run)));
       await ref.set({ runs: runs.slice(-15), updated: new Date().toISOString() });
       if (Object.keys(agent.state.fields).length || agent.state.tool.usage_profile) {
-        savedHome = { fields: JSON.parse(JSON.stringify(agent.state.fields)), usage: agent.state.tool.usage_profile || null, updated: new Date().toISOString() };
+        const t = agent.state.tool;
+        savedHome = { fields: JSON.parse(JSON.stringify(agent.state.fields)), usage: t.usage_profile || null, decisions: t.decisions || {}, agent_log: t.agent_log || [], rate_comparison: t.rate_comparison || null, updated: new Date().toISOString() };
         await db.doc("homes/" + uid).set(savedHome);
       }
       saveOk = true;
@@ -1999,9 +2139,9 @@ async function onUsageFile(file) {
     run.usage = summary;
     run.events.push({ type: "usage_uploaded", turn: history.length, t: Date.now() });
     $("usagecard").innerHTML = usageCard(summary);
-    addEl(`<div class="card photo"><h3>Usage file added</h3>${usageCard(summary).replace(/<button[^>]*usageclear[^>]*>.*?<\/button>/, "")}</div>`);
     queueSave();
-    if (sample && !busy && __rules.stageOf(agent.state).stage !== "ESCALATED") send("I just added my usage file. Review it and tell me what you found.", { review: true });
+    __brain.logDid(agent.state, `Read your usage file: ${summary.days_covered} days of ${summary.interval_minutes}-minute data, about ${summary.avg_daily_kwh} kWh a day.`);
+    refresh();
   } catch (e) {
     $("usagecard").innerHTML = `<p class="status" style="color:var(--rose-ink)">${esc(e.message || "Couldn't read that file.")}</p>`;
     addMsg("bot", md(e.message || "I couldn't read that file. Upload the .csv or .xml from your utility's Download My Data page."));
@@ -2114,10 +2254,82 @@ function renderReadings(card, readings) {
     run.events.push({ type: "intake_done", seconds, kept: r.applied, rejected: boxes.filter((b) => !b.checked).map((b) => all[+b.dataset.i].field), t: Date.now() });
     intakeStart = null;
     renderSide(); queueSave();
-    if (r.applied.length && !busy && __rules.stageOf(agent.state).stage !== "ESCALATED") send("I just added photos of my bill and equipment. Review what you now know and tell me what you found.", { review: true });
+    if (r.applied.length) __brain.logDid(agent.state, `Read your photo${readings.length > 1 ? "s" : ""} and saved ${r.applied.length} fact${r.applied.length === 1 ? "" : "s"}: ${r.applied.map((k) => (LABELS[k] || k).toLowerCase()).join(", ")}.`);
+    refresh();
   });
 }
 $("photofile").addEventListener("change", (e) => { onPhotos([...e.target.files]); e.target.value = ""; });
+
+// ---------------------------------------------------------------- agent board
+let refreshing = false;
+async function refresh() {
+  if (refreshing) return;
+  refreshing = true;
+  try {
+    for (const job of __brain.pendingWork(agent.state)) {
+      if (job === "compare_rates") {
+        const tool = agent.tools.find((t) => t.name === "compare_my_rates");
+        let r;
+        try { r = await tool.execute({}); } catch (e) { r = null; }
+        const rc = agent.state.tool.rate_comparison;
+        if (rc) {
+          rc._usage_to = agent.state.tool.usage_profile?.to; rc._plan = agent.state.fields.rate_plan?.value || null; rc._territory = agent.state.fields.baseline_territory?.value || null;
+          if (rc.supported) {
+            const best = rc.plans.find((p) => p.id === rc.best_eligible);
+            __brain.logDid(agent.state, rc.current_plan
+              ? (rc.worth_switching && rc.best_eligible !== rc.current_plan ? `Priced your usage on 5 PG&E plans. ${rc.best_eligible} would save about $${rc.saving_annual ?? rc.saving_vs_current} versus your ${rc.current_plan}.` : `Priced your usage on 5 PG&E plans. You're already on your best option (${rc.current_plan}, $${rc.plans.find((p) => p.id === rc.current_plan).cost}).`)
+              : `Priced your usage on 5 PG&E plans. ${rc.best_eligible} looks cheapest for you ($${best.cost}).`);
+          }
+        }
+      }
+    }
+  } finally { refreshing = false; }
+  renderSide(); queueSave();
+}
+const fmtTime = (iso) => { try { return new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }); } catch { return ""; } };
+function renderBoard() {
+  const r = __brain.review(agent.state);
+  $("headline").textContent = r.headline;
+  $("needs").innerHTML = r.needs.length ? r.needs.map((n) => `<div class="need" data-id="${esc(n.id)}">
+      <h3>${esc(n.title)}</h3><p>${esc(n.why)}</p>
+      ${n.source ? `<a class="src" href="${esc(n.source)}" target="_blank" rel="noopener">Source</a>` : ""}
+      ${n.help === "download" ? `<details class="small"><summary>How to get the file</summary><ol><li>Sign in to your utility account.</li><li>Open your usage page.</li><li>Choose <b>Green Button: Download My Data</b>, electric, 12 months, CSV.</li><li>Add it here.</li></ol></details>` : ""}
+      <div class="acts">${n.kind === "choice" ? n.choices.map((c) => `<button class="chip" type="button" data-choice="${esc(c)}">${esc(c)}</button>`).join("") : ""}
+      <button class="btn" type="button" data-act="yes">${esc(n.yes.label)}</button><button class="btn ghost" type="button" data-act="no">${esc(n.no.label)}</button></div></div>`).join("")
+    : `<p class="empty">Nothing right now. I'll put decisions here when something needs you.</p>`;
+  $("did").innerHTML = r.did.length ? r.did.map((d) => `<li><span>${esc(d.text)}<time>${esc(fmtTime(d.at))}</time></span></li>`).join("") : `<li class="empty" style="grid-template-columns:1fr">Nothing yet. Add your data and I'll start.</li>`;
+  $("watch").innerHTML = r.watch.length ? r.watch.map((w) => `<li><span>${esc(w.text)}</span></li>`).join("") : `<li class="empty" style="grid-template-columns:1fr">Nothing yet.</li>`;
+  boardNeeds = r.needs;
+}
+let boardNeeds = [];
+$("needs").addEventListener("click", (e) => {
+  const card = e.target.closest(".need"); if (!card) return;
+  const n = boardNeeds.find((x) => x.id === card.dataset.id); if (!n) return;
+  const choice = e.target.closest("[data-choice]")?.dataset.choice;
+  const act = e.target.closest("[data-act]")?.dataset.act;
+  if (choice) {
+    __rules.applyUpdates(agent.state, [{ field: "rate_plan", value: choice, provenance: "stated_by_homeowner" }]);
+    run.events.push({ type: "need_choice", id: n.id, choice, t: Date.now() });
+    refresh(); return;
+  }
+  if (!act) return;
+  run.events.push({ type: "need_" + act, id: n.id, t: Date.now() });
+  if (act === "no") { __brain.decide(agent.state, n.id, "no"); refresh(); return; }
+  const y = n.yes;
+  if (y.action === "pick_file") { $("anyfile").click(); return; }
+  __brain.decide(agent.state, n.id, "yes");
+  if (y.action === "switch_steps") {
+    addEl(`<div class="card photo"><h3>Switching to ${esc(y.plan)}</h3><ol><li>Sign in to your account at pge.com.</li><li>Open your rate plans (the Rate Plan Analyzer lists every plan with your estimated cost).</li><li>Choose <b>${esc(y.plan)}</b> and confirm.</li></ol><p class="small">PG&E allows 2 rate plan changes every 12 months. After two bills, add your usage file again and I'll confirm it's saving you money.</p></div>`);
+    __brain.logDid(agent.state, `Gave you the steps to switch to ${y.plan}. After two bills, I'll confirm it's saving you money.`);
+  } else if (y.action === "readiness_kit") {
+    try {
+      const kit = __rules.contractorKit(agent.state, { planning: true, measures: [y.measure], age: y.age });
+      ui.onKit(kit);
+      __brain.logDid(agent.state, `Got you ready for a water heater replacement: a quote request, questions to ask and where to find licensed installers.`);
+    } catch (err) { addEl(`<div class="card"><p class="small">${esc(err.message)}</p></div>`); }
+  }
+  refresh();
+});
 
 function homeLine(f) {
   const v = (k) => f[k]?.value;
@@ -2128,11 +2340,14 @@ function restoreHome() {
   if (!savedHome?.fields || run.transcript.length) return;
   agent.state.fields = JSON.parse(JSON.stringify(savedHome.fields));
   if (savedHome.usage) { agent.attachUsage(savedHome.usage); run.usage = savedHome.usage; $("usagecard").innerHTML = usageCard(savedHome.usage); }
+  agent.state.tool.decisions = savedHome.decisions || {};
+  agent.state.tool.agent_log = savedHome.agent_log || [];
+  if (savedHome.rate_comparison) agent.state.tool.rate_comparison = savedHome.rate_comparison;
   run.events.push({ type: "home_restored", t: Date.now() });
   const line = homeLine(agent.state.fields);
   $("chat").innerHTML = "";
-  addMsg("bot", md(`Welcome back. I remember your home${line ? ` (${line})` : ""}${savedHome.usage ? " and your usage data" : ""}. Tell me what's changed or what you'd like to do next.`));
-  renderSide();
+  addMsg("bot", md(`Welcome back. I remember your home${line ? ` (${line})` : ""}${savedHome.usage ? " and your usage data" : ""}. Ask me anything, or tell me what's changed.`));
+  refresh();
 }
 $("forget").addEventListener("click", async () => {
   savedHome = null;
