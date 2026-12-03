@@ -61,7 +61,10 @@ export function safetyReply(hazards) {
   if (hz.includes("gas")) steps.push(GAS_LINE);
   if (hz.includes("burning")) steps.push("If you smell burning or see smoke or sparks, leave and call 911 from outside. Don't touch the panel, outlets or wiring.");
   if (hz.includes("water_electrical")) steps.push("Don't touch the panel, outlets or breakers, and don't stand in the water.", "If you see sparks or smoke, or smell burning, leave and call 911 from outside.", "Call a licensed electrician (California license class C-10).");
-  return { level: "emergency", title, message, steps };
+  const sources = [];
+  if (hz.includes("co")) sources.push({ topic: "Carbon monoxide alarm", url: "https://www.cpsc.gov/safety-education/safety-guides/carbon-monoxide/carbon-monoxide-fact-sheet" });
+  if (hz.includes("water_electrical")) sources.push({ topic: "Water near electrical parts", url: "https://www.ready.gov/floods" }, { topic: "Wet electrical equipment", url: "https://www.esfi.org/flooding-and-disaster-safety" });
+  return { level: "emergency", title, message, steps, sources };
 }
 
 // Rate comparison on the stored usage file, only if the file is recent and the plan is usable.
