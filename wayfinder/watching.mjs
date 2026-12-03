@@ -5,7 +5,7 @@ import { review, BROKEN, READY, heatingThreshold, heatingName } from "./brain.mj
 import { safetyCheck, newState } from "./rules.mjs";
 import { compareRates, RATES } from "./rates.mjs";
 import { fmtDate } from "./incentives.mjs";
-import { toState, factView, isUsable, unusableFacts, parseNow, isoDay, addDays, FACT_LABEL, PLACE_FACTS } from "./memory.mjs";
+import { toState, factView, isUsable, unusableFacts, parseNow, isoDay, addDays, FACT_LABEL, PLACE_FACTS, servingContext } from "./memory.mjs";
 
 const DAY = 864e5;
 export const SNOOZE_DAYS = 30;
@@ -22,16 +22,46 @@ const ONBOARDING = { connect_usage: "No usage file yet, so I'm not checking your
 const DEPENDS = { wh_ready: ["water_heater_made_year"], heat_ready: ["heating_made_year", "heating_fuel"], reserve_first: [] };
 
 // Safety words in recorded text. The one case where text changes output: it can only ADD a warning.
-const SAFETY_WORDS = /\b(smell(s|ed|ing)? (of )?(gas|burning|smoke)|gas (smell|leak)|(burning|scorch(ed|ing)?) smell|rotten egg|spark(s|ing)?|smok(e|ing) (from|coming)|carbon monoxide|co alarm|water (on|in|near) the (electrical )?panel)\b/i;
-export function hasSafetyWords(text) { return SAFETY_WORDS.test(String(text || "")); }
-export function safetyFromText(text) {
+// Recall over precision: everyday phrasing must hit ("smells like gas", "CO detector going off",
+// "water dripping near the panel"). "gas bill" or "gas stove price" must not.
+const NEAR = (a, b) => new RegExp(`(?:${a})\\w*\\W+(?:\\w+\\W+){0,6}?(?:${b})|(?:${b})\\w*\\W+(?:\\w+\\W+){0,6}?(?:${a})`, "i");
+const GAS_WORD = "\\bgas\\b|\\bpropane\\b|\\bmethane\\b|\\bbutane\\b";
+const SMELL_WORD = "\\bsmel|\\bodou?r|\\bleak|\\bhiss|\\bfume|\\bstink|\\bstench|\\breek";
+const HAZARDS = [
+  ["gas", (t) => NEAR(GAS_WORD, SMELL_WORD).test(t) || /rotten[- ]eggs?|sul(f|ph)ur(ous)? (smell|odou?r)/i.test(t)],
+  ["co", (t) => /carbon[- ]monoxide|\bco\b[\s-]*(alarm|detector|monitor|sensor)s?\b|\b(co|carbon monoxide)\b\W+(\w+\W+){0,3}?(going off|beep\w*|sound\w*|alarm\w*)/i.test(t)],
+  ["burning", (t) => /\bburn(ing|t|s|ed)?\b|\bscorch|\bsmok(e|ing|y)\b|\bspark(s|ing|ed|y)?\b|\bon fire\b|\bflames?\b|\b(electrical|house|kitchen) fire\b|\bmelt(ed|ing)\b/i.test(t)],
+  ["water_electrical", (t) => { const u = t.replace(/water ?heaters?/gi, " "); return /\b(water|wet|leak\w*|drip\w*|flood\w*|puddle)/i.test(u) && /\b(panel|outlets?|breakers?|breaker box|sockets?|wiring|wires|fuse ?box|electrical)\b/i.test(u); }],
+];
+export function detectHazards(text) {
   const t = String(text || "");
-  const flags = [];
-  if (/gas|rotten egg|carbon monoxide|co alarm/i.test(t)) flags.push("gas_smell");
-  if (/burning|scorch|spark|smok|panel/i.test(t)) flags.push("scorch_or_burning_smell");
-  const s = newState();
-  s.fields.safety_flags = { value: flags.length ? flags : ["gas_smell"], provenance: "stated_by_homeowner", at: "" };
-  return safetyCheck(s); // rules.mjs emergency message
+  return HAZARDS.filter(([, test]) => test(t)).map(([k]) => k);
+}
+export function hasSafetyWords(text) { return detectHazards(text).length > 0; }
+
+const GAS_LINE = BROKEN.water_heater.safety[0]; // "If you smell gas, leave the house now and call 911 ..."
+// Emergency reply: safety only. No products, quotes, rebates or deposit rules.
+export function safetyReply(hazards) {
+  const hz = hazards?.length ? hazards : ["gas"];
+  const gasS = newState(); gasS.fields.safety_flags = { value: ["gas_smell"], provenance: "stated_by_homeowner", at: "" };
+  const burnS = newState(); burnS.fields.safety_flags = { value: ["scorch_or_burning_smell"], provenance: "stated_by_homeowner", at: "" };
+  let message, title;
+  if (hz.includes("gas") || hz.includes("co")) {
+    message = safetyCheck(gasS).message; // rules.mjs
+    title = hz.includes("co") && !hz.includes("gas") ? "Safety first: carbon monoxide alarm" : "Safety first: possible gas leak";
+  } else if (hz.includes("burning")) {
+    message = safetyCheck(burnS).message;
+    title = "Safety first: burning smell, smoke or sparks";
+  } else {
+    message = "Water near electrical parts can shock you or start a fire. Stay away from the panel, the outlets and the water.";
+    title = "Safety first: water near electrical parts";
+  }
+  const steps = [];
+  if (hz.includes("co")) steps.push("A carbon monoxide alarm going off means get everyone, and pets, outside into fresh air now. Call 911 from outside.");
+  if (hz.includes("gas")) steps.push(GAS_LINE);
+  if (hz.includes("burning")) steps.push("If you smell burning or see smoke or sparks, leave and call 911 from outside. Don't touch the panel, outlets or wiring.");
+  if (hz.includes("water_electrical")) steps.push("Don't touch the panel, outlets or breakers, and don't stand in the water.", "If you see sparks or smoke, or smell burning, leave and call 911 from outside.", "Call a licensed electrician (California license class C-10).");
+  return { level: "emergency", title, message, steps };
 }
 
 // Rate comparison on the stored usage file, only if the file is recent and the plan is usable.
@@ -97,10 +127,10 @@ export function isMoved(home, now) {
 
 // Safety items come from recorded events with safety words that the family hasn't marked handled.
 export function openSafety(home) {
+  // Open safety items never age out: they stay until the family marks them handled.
   return (home.events || []).filter((e) => e.safety && !e.resolved_at).map((e) => {
-    const s = safetyFromText(e.untrusted_text);
-    const steps = (BROKEN[e.item]?.safety || []).slice();
-    return { id: `safety_${e.id}`, kind: "safety", title: "Safety first: possible gas leak or burning smell", why: s.message, steps, reported_on: e.occurred_on, depends_on_facts: [], answers: ["yes"], answer_help: "Answer yes only when everyone is safe and the problem is handled. This item can't be snoozed." };
+    const s = safetyReply(e.hazards || detectHazards(e.untrusted_text));
+    return { id: `safety_${e.id}`, kind: "safety", title: s.title, why: s.message, steps: s.steps, reported_on: e.occurred_on, depends_on_facts: [], answers: ["yes"], answer_help: "Answer yes only when everyone is safe and the problem is handled. This item can't be snoozed." };
   });
 }
 
@@ -122,7 +152,7 @@ export function watch(home, now, opts = {}) {
   const state = toState(home, nowD, { grants: opts.grants || [] });
   const { rc, note } = rateComparison(home, state, nowD);
   if (rc) state.tool.rate_comparison = rc;
-  const r = review(state, nowD.getTime(), { table: opts.table });
+  const r = review(state, nowD.getTime(), { table: opts.table, home: servingContext(home, nowD) });
 
   const quiet = [];
   const needs = [];
@@ -143,8 +173,11 @@ export function watch(home, now, opts = {}) {
   if (!moved && unusableFacts(home, nowD).some((u) => u.reason === "guess")) watching.push("Some facts are my guesses. I show them, but I won't base money or a decision on them until you confirm.");
   if (!all.length && !quiet.length) quiet.push("Everything I watch looks fine.");
 
-  const status = safety.length ? "urgent" : all.length ? "needs_you" : "quiet";
-  const headline = status === "urgent" ? "Safety first. Please read the safety steps now." : status === "quiet" ? "Nothing needs you right now." : `${all.length} thing${all.length > 1 ? "s" : ""} need${all.length > 1 ? "" : "s"} you.`;
+  // An empty home is not "all is well": say we don't know it yet (a typo in --home must not look quiet).
+  const empty = !Object.keys(home.facts || {}).length;
+  const status = safety.length ? "urgent" : empty ? "setup" : all.length ? "needs_you" : "quiet";
+  const headline = status === "urgent" ? "Safety first. Please read the safety steps now." : status === "setup" ? "I don't know this home yet. Tell me a few facts, like the water heater's year, and I'll start watching." : status === "quiet" ? "Nothing needs you right now." : `${all.length} thing${all.length > 1 ? "s" : ""} need${all.length > 1 ? "" : "s"} you.`;
+  if (empty) quiet.splice(0, quiet.length, "I have no facts about this home yet.");
   return {
     status, headline, needs: all, watching, quiet,
     watching_count: watching.length,
@@ -161,8 +194,9 @@ export function planDigest(home, now, opts = {}) {
   const digests = home.digests || [];
   const since = (d) => (nowD - Date.parse(d.sent_at)) / DAY;
   const sentIds = new Set(digests.filter((d) => since(d) < RESEND_AFTER_DAYS).flatMap((d) => d.items));
-  const sentSafety = new Set(digests.flatMap((d) => d.items));
-  const safety = w.needs.filter((n) => n.kind === "safety" && !sentSafety.has(n.id));
+  // Safety: new items go at once; open ones are repeated in a reminder every week until handled.
+  const safetySentRecently = new Set(digests.filter((d) => since(d) < DIGEST_EVERY_DAYS).flatMap((d) => d.items));
+  const safety = w.needs.filter((n) => n.kind === "safety" && !safetySentRecently.has(n.id));
   const nonSafetyThisWeek = digests.some((d) => d.non_safety && since(d) < DIGEST_EVERY_DAYS);
   const rest = nonSafetyThisWeek ? [] : w.needs.filter((n) => n.kind !== "safety" && !sentIds.has(n.id));
   const items = [...safety, ...rest];

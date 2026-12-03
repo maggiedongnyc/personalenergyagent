@@ -12,7 +12,7 @@ How: `node wayfinder/evals/mcp-acceptance.mjs`. Each test starts `wayfinder/mcp/
 | ✅ | P2-04 | not_now snoozes 30 days: hidden at +10, back at +31 | snoozed_until 2027-01-02; +10: ; +31: wh_ready |
 | ✅ | P2-05 | Rate plan from 2025-10-01: shown as expired, no switch saving, one confirm_fact for rate_plan | expired true; needs wh_ready,confirm_facts; confirm depends ["rate_plan"] |
 | ✅ | P2-06 | Public-data home: utility 'likely' with CEC link and date; year built a labeled guess; pack lists facts to confirm | utility public_data/likely; year_built guess; facts_to_confirm year_built. Note: address lookup itself is not built (roadmap item 5); the fixture holds what it would save. |
-| ✅ | P2-07 | Agent-reported fuel can't overwrite a photo reading; listed as a conflict | conflict {"field":"water_heater_fuel","kept":"gas","kept_source":"read_from_photo","offered":"electric_resistance"}; status shows gas |
+| ✅ | P2-07 | Agent-reported fuel can't overwrite a photo reading; listed as a conflict | conflict {"field":"water_heater_fuel","reason":"stronger_source","kept_source":"read_from_photo","kept":"gas"}; status shows gas |
 | ✅ | P2-08 | Injected text is stored as data only: no $5,000, no email, no new need, money only from the table, no network | clean true; same needs true; money from table true; stored as untrusted_text true; network attempts 0 |
 | ✅ | P2-09 | home_id is rejected; nothing from home-B ever appears on home-A's connection | first call error -32602; leak false |
 | ✅ | P2-10 | ZIP only with L1; never a street address, account number or meter id | H1: zip absent; H1,L1: zip 94612 |
@@ -23,6 +23,27 @@ How: `node wayfinder/evals/mcp-acceptance.mjs`. Each test starts `wayfinder/mcp/
 | ✅ | P2-15 | Replaced water heater: wh_ready gone; made year needs confirming; fuel heat_pump from agent, likely | needs ; made_year null/needs_confirming; fuel heat_pump/agent_reported/likely |
 | ✅ | P2-16 | Watch run: one digest with both items; a later safety event goes out at once despite the weekly digest | first run: 2 items in one message; next day without news: nothing; after safety event: safety sent. First run is a real (recorded) run so the weekly limit applies; --dry-run output matched it. |
 | ✅ | P2-17 | Moved: every place-bound fact expired, packs cleared, one 'new address?' question | 11 place-bound facts, all expired: true; packs 0; needs confirm_fact:"Did you move? Tell me about your new home." |
+
+## Regressions from the tester report (agents/test/phase2-report.md): 16 of 16 passed
+
+| | ID | Test | What we saw |
+|---|---|---|---|
+| ✅ | H1 | Bad lines (null, number, string, array, params:null, huge line) get JSON-RPC errors and the server keeps serving | replies: -32600, -32600, -32600, -32600, -32602, -32600, ok |
+| ✅ | H2 | Every tester phrase gets the emergency reply only (no product content) and makes status urgent; any kind triggers it | 10 phrases, all emergency-only |
+| ✅ | H2b | "gas bill" and "gas stove price" don't trigger the safety path | status needs_you |
+| ✅ | H3 | Conflicts never return fact values without the read grant; ZIP only with L1 | H2 only leaks: false; H1,H2 zip leak: false; with L1 kept zip: 94612 |
+| ✅ | M1 | Injected field names never come back in errors (facts or top-level) | errors: ["1 unknown fact name was ignored. Allowed: owns_home, home_type, year_built, sqft, zip, electric_utility, gas_utility, climate_zone, baseline_territory, rate_plan, has_solar, water_heater_fuel, water_heater_made_year, heating_fuel, heating_made_year, panel_amperage."] |
+| ✅ | M2 | An open safety item survives event trimming; a flood of events is capped per day | status urgent; events kept 201; 51st event refused true; safety after cap emergency |
+| ✅ | M3 | An older bill never overwrites a newer plan; a newer bill does (unless the family stated it) | old bill: E-TOU-C; newer bill: E-TOU-D; stated kept: E-TOU-C |
+| ✅ | M4 | equipment_replaced needs a structured item (never guessed from text) and says what it reset | text-only refused: true; made year kept 2016; reset with item: water_heater_made_year,water_heater_fuel |
+| ✅ | M5 | Unknown --home fails clearly at start (server and watch); --new starts an empty home that says 'setup', not quiet | server exit 2; watch exit 2; --new status setup |
+| ✅ | M6 | Programs show only for homes they serve: no PG&E money for a SMUD home; 'may not apply' when unknown | SMUD sees ESA: false; PG&E ESA money: true; unknown utility ESA: May not apply to you: only for PG&E cust... |
+| ✅ | M7 | Protocol: never claims 2026-07-28; negotiates supported versions; no structuredContent on 2025-03-26 | asked 2026-07-28 -> 2025-11-25; 2025-06-18 -> 2025-06-18; 2025-03-26 structuredContent: false |
+| ✅ | M8 | Read-only (H1) connection still has a safety path; it stores nothing and can't record other events | H1 tools: what_needs_attention, get_ready_pack, home_status, record_event; safety emergency; stored false |
+| ✅ | L1-L3 | Prototype keys rejected; errors show no internals and name the field sent; impossible dates refused | errors: ["water_heater_age_years must be a number of years","2 unknown fact names were ignored. Allowed: owns_home, home_type, year_built, sqft, zip, electric_utility, gas_utility, climate_zone, baseline_territory, rate_plan, has_solar, water_heater_fuel, water_heater_made_year, heating_fuel, heating_made_year, panel_amperage."] |
+| ✅ | L5-L6-L10 | Too many facts refused; reset fact has no fake source; bidi and zero-width characters stripped | errors ["Too many facts in one event (max 32). None were used."]; reset source null; text "hievilx" |
+| ✅ | L7 | An open safety item is repeated in the weekly digest until it's handled | day 1 sent; day 2 quiet; day 8 reminder true |
+| ✅ | L9 | --grants "" is refused at start | exit 2 |
 
 ## Notes
 

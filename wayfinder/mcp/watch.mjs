@@ -10,7 +10,9 @@ import { planDigest, recordDigest } from "../watching.mjs";
 let o;
 try { o = parseArgs(process.argv.slice(2)); } catch (e) { process.stderr.write(e.message + "\n"); process.exit(2); }
 const now = clock();
-const home = loadHome(o.homes, o.home, now);
+let home;
+try { home = loadHome(o.homes, o.home, now); }
+catch (e) { process.stderr.write(e.code === "NO_HOME" ? `No home file for "${o.home}" in ${o.homes}. Check --home.\n` : `The home file for "${o.home}" can't be read.\n`); process.exit(2); }
 const d = planDigest(home, now, { grants: o.grants, table: o.table });
 if (d) process.stdout.write(d.text + "\n");
 if (!o.flags.has("dry-run")) {

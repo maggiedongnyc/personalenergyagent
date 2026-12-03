@@ -18,6 +18,7 @@ export function parseArgs(argv) {
     else if (a.startsWith("--")) o.flags.add(a.slice(2));
   }
   if (!o.home || !HOME_ID.test(o.home)) throw new Error("Start with --home <id> (letters, numbers, - or _).");
+  if (!o.grants.length) throw new Error("No grants given. Use --grants H1 (read), H1,H2 (read and write), add L1 for the ZIP code.");
   const bad = o.grants.filter((g) => !GRANTS.includes(g));
   if (bad.length) throw new Error(`Unknown grant(s): ${bad.join(", ")}. Use H1, H2, L1.`);
   if (o.tablePath) o.table = loadTable(o.tablePath);

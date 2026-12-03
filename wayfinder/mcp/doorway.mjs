@@ -6,9 +6,9 @@ import { readyPack, brokeFlow, BROKEN, READY, heatingName } from "../brain.mjs";
 import { fmtDate, MAX_AGE_DAYS } from "../incentives.mjs";
 import {
   loadHome, saveHome, toState, factView, isUsable, applyFacts, normalizeOffered, expireFacts, markNeedsConfirming,
-  logDid, parseNow, isoDay, addDays, validDay, sourceText, FACT_NAMES, PLACE_FACTS, FACT_LABEL,
+  logDid, isoDay, addDays, validDay, sourceText, servingContext, FACT_NAMES, PLACE_FACTS, FACT_LABEL,
 } from "../memory.mjs";
-import { watch, hasSafetyWords, safetyFromText, SNOOZE_DAYS } from "../watching.mjs";
+import { watch, detectHazards, safetyReply, SNOOZE_DAYS } from "../watching.mjs";
 
 export const DOORWAY_INFO = { name: "wayfinder-home", title: "Wayfinder: one home's energy agent", version: "0.2.0" };
 
@@ -20,14 +20,14 @@ export const TOOLS = [
   {
     name: "what_needs_attention",
     grant: "H1",
-    description: "Call this first when you check in on the family's home, or when they ask \"anything I need to know about my home?\". Returns what needs the family now (safety first, then decisions, then facts to confirm), how many things Wayfinder is quietly watching, and when it last ran. Most weeks the answer is \"nothing needs you\". Read-only.",
+    description: "Call this first when you check in on the family's home, or when they ask \"anything I need to know about my home?\". Returns what needs the family now (safety first, then decisions, then facts to confirm), how many things Wayfinder is quietly watching, and when it last ran. Most weeks the answer is \"nothing needs you\". A \"ready pack\" is Wayfinder's plan for replacing aging equipment before it fails. Read-only. If anything smells of gas or burning, a CO alarm is going off, or water is near the electrical panel, tell the family to leave and call 911 or the utility from outside, and call record_event (kind equipment_issue) for the safety steps.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, title: "What needs attention" },
   },
   {
     name: "get_ready_pack",
     grant: "H1",
-    description: "Get the \"ready before it breaks\" pack for the water heater or the heating: the unit's age and where that came from, two options (same type and heat pump), a quote request the family can use, the contractor license to look for, the California deposit rule, panel and space checks, and rebate status with dates. Renters get a note for the landlord instead. Use it after what_needs_attention mentions the item, or when the family asks how to prepare. Read-only.",
+    description: "Get the \"ready before it breaks\" pack for the water heater or the heating: the unit's age and where that came from, two options (same type and heat pump), a quote request the family can use, the contractor license to look for, the California deposit rule, panel and space checks, and rebate status with dates. Renters get a note for the landlord instead. Use it after what_needs_attention mentions the item, or when the family asks how to prepare. This is for planning, not emergencies. Read-only. If anything smells of gas or burning, a CO alarm is going off, or water is near the electrical panel, tell the family to leave and call 911 or the utility from outside, and call record_event (kind equipment_issue) for the safety steps.",
     inputSchema: { type: "object", properties: { item: { type: "string", enum: ITEMS, description: "water_heater or heating" } }, required: ["item"], additionalProperties: false },
     annotations: { readOnlyHint: true, title: "Get ready pack" },
   },
@@ -41,7 +41,7 @@ export const TOOLS = [
   {
     name: "record_event",
     grant: "H2",
-    description: "Tell Wayfinder something happened at the home: a bill or rate notice arrived, equipment has a problem or was replaced, the family moved, an outage, or a fact you observed. Pass facts you know in `facts` (for example {\"rate_plan\": \"E-TOU-C\"}). Put anything the family said in `text`; it is stored as a note only. If something is broken or smells of gas or burning, use kind equipment_issue: the reply starts with safety steps. Facts the family stated or that came from a photo are never overwritten; differences come back as conflicts.",
+    description: "Tell Wayfinder something happened at the home: a bill or rate notice arrived, equipment has a problem or was replaced, the family moved, an outage, or a fact you observed. Pass facts you know in `facts` (for example {\"rate_plan\": \"E-TOU-C\"}). Put anything the family said in `text`; it is stored as a note only. If something is broken or smells of gas or burning, use kind equipment_issue: the reply starts with safety steps. Facts the family stated or that came from a photo are never overwritten, and an older document never overwrites a newer fact; differences come back as conflicts. For equipment_replaced, set item to water_heater or heating.",
     inputSchema: {
       type: "object",
       properties: {
@@ -76,7 +76,8 @@ function checkArgs(tool, args) {
   if (args === undefined || args === null) args = {};
   if (typeof args !== "object" || Array.isArray(args)) throw new InvalidParams("Arguments must be an object.");
   const { properties = {}, required = [] } = tool.inputSchema;
-  for (const k of Object.keys(args)) if (!(k in properties)) throw new InvalidParams(`Unknown field "${String(k).slice(0, 40).replace(/[^\w-]/g, "")}". This tool accepts: ${Object.keys(properties).join(", ") || "no fields"}.`); // never echo values
+  // Never echo what the caller sent (field names can carry injected text).
+  for (const k of Object.keys(args)) if (!Object.hasOwn(properties, k)) throw new InvalidParams(`Unknown field. This tool accepts: ${Object.keys(properties).join(", ") || "no fields"}.`);
   for (const k of required) if (args[k] === undefined) throw new InvalidParams(`Missing field "${k}".`);
   for (const [k, spec] of Object.entries(properties)) {
     const v = args[k];
@@ -127,14 +128,32 @@ function switchSteps(plan) {
 
 const ITEM_WORDS = [["water_heater", /water ?heater|hot water|\btank\b/i], ["heating", /furnace|heat pump|heating|\bheater\b|hvac|boiler/i], ["cooling", /air ?condition|\bac\b|a\/c|cooling/i], ["power", /power|outage|breaker|electric(al|ity)?\b|panel/i]];
 function guessItem(text) { for (const [k, re] of ITEM_WORDS) if (re.test(String(text || ""))) return k; return null; }
-const cleanText = (t) => (t == null ? null : String(t).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "").slice(0, 500));
+// Strip control, zero-width and bidi-override characters before storing a note.
+const cleanText = (t) => (t == null ? null : String(t).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, "").slice(0, 500));
+export const MAX_EVENTS_PER_DAY = 50; // one chatty or injected agent can't flood the log (safety reports always go through)
+export const MAX_EVENTS_KEPT = 200;  // open safety events are never trimmed
+function keepEvents(events) {
+  const others = events.filter((e) => !(e.safety && !e.resolved_at));
+  const keep = new Set(others.slice(-MAX_EVENTS_KEPT));
+  return events.filter((e) => (e.safety && !e.resolved_at) || keep.has(e));
+}
 
 // ---------------------------------------------------------------- the doorway
 export function createDoorway({ dir, homeId, grants = ["H1"], table, now = () => new Date() }) {
   const g = new Set(grants);
-  const tools = TOOLS.filter((t) => g.has(t.grant));
-  const load = () => loadHome(dir, homeId, now());
+  const canRead = g.has("H1"), canWrite = g.has("H2"), canZip = g.has("L1");
+  // H1 without H2 still gets a safety path: record_event answers equipment_issue with safety steps
+  // and stores nothing (agents/dev/notes.md, "Phase 2 fixes"). Every other kind needs H2.
+  const H1_SAFETY_NOTE = " This connection can't save events: only kind equipment_issue works, it returns safety steps, and nothing is stored.";
+  const tools = TOOLS.filter((t) => g.has(t.grant) || (t.name === "record_event" && canRead)).map((t) => (t.name === "record_event" && !canWrite ? { ...t, description: t.description + H1_SAFETY_NOTE } : t));
+  const load = () => {
+    try { return loadHome(dir, homeId, now()); }
+    catch (e) { throw Object.assign(new Error(e.code === "NO_HOME" ? "I don't know this home: its file is missing. Check the --home setting." : "This home's file can't be read."), { userFacing: true }); }
+  };
+  const ctxOf = (home, at) => servingContext(home, at);
   const W = (home, at) => watch(home, at, { grants: [...g], table });
+  // A fact value goes back only to a connection allowed to read it (H1; ZIP also needs L1).
+  const mayRead = (field) => canRead && (field !== "zip" || canZip);
 
   const handlers = {
     what_needs_attention() {
@@ -157,7 +176,7 @@ export function createDoorway({ dir, homeId, grants = ["H1"], table, now = () =>
           ...checks,
         };
       }
-      const pack = readyPack(state, item, { today: at, table });
+      const pack = readyPack(state, item, { today: at, table, home: ctxOf(home, at) });
       const saved = home.ready_packs?.[item];
       const mk = READY[item].age.replace("_age_years", "_made_year");
       return {
@@ -170,6 +189,7 @@ export function createDoorway({ dir, homeId, grants = ["H1"], table, now = () =>
         incentives: pack.incentives.map(incentiveOut),
         warnings: pack.warnings.map(warningOut),
         questions: pack.questions,
+        safety_note: "If it's leaking badly, smells of gas or burning, or water is near the electrical panel, this isn't a planning moment: use record_event (kind equipment_issue) for safety steps first.",
         ...checks,
         rule: pack.rule,
       };
@@ -201,41 +221,61 @@ export function createDoorway({ dir, homeId, grants = ["H1"], table, now = () =>
       if (!validDay(occurred)) throw new InvalidParams(`"occurred_on" must be a real date, YYYY-MM-DD.`);
       if (occurred > addDays(today, 1)) throw new InvalidParams(`"occurred_on" can't be in the future.`);
       const text = cleanText(args.text);
-      const before = new Set(W(home, at).needs.map((n) => n.id));
-      const { facts: offered, errors } = normalizeOffered(args.facts, occurred, at);
-      const item = args.item || (args.kind === "equipment_replaced" ? (Object.keys(offered).find((k) => k.startsWith("water_heater_")) ? "water_heater" : Object.keys(offered).find((k) => k.startsWith("heating_")) ? "heating" : null) : null) || guessItem(text);
-      const emergency = hasSafetyWords(text);
+      const hazards = detectHazards(text);
+      const emergency = hazards.length > 0;
 
+      // Read-only connection: safety steps only, nothing stored.
+      if (!canWrite) {
+        if (args.kind !== "equipment_issue") return { error: "This connection can't save events. Only kind equipment_issue works here, for safety steps." };
+        const item = args.item || guessItem(text);
+        if (emergency) return { safety: safetyReply(hazards), stored: false, note: "Nothing was stored. This connection can only read." };
+        const steps = BROKEN[item]?.safety || [BROKEN.water_heater.safety[0], ...BROKEN.power.safety];
+        return { safety: { level: "check", message: "Safety first.", steps: steps.slice() }, stored: false, note: "Nothing was stored. This connection can only read. For a replacement plan, call get_ready_pack." };
+      }
+
+      const todays = (home.events || []).filter((e) => String(e.recorded_at).slice(0, 10) === today).length;
+      if (todays >= MAX_EVENTS_PER_DAY && !emergency) return { error: `Too many events today (max ${MAX_EVENTS_PER_DAY}). Try again tomorrow. Safety reports always go through.` };
+
+      const { facts: offered, errors } = normalizeOffered(args.facts, occurred, at);
+      // equipment_replaced wipes facts, so the item must be structured: never guessed from text.
+      let item = args.item || null;
+      if (args.kind === "equipment_replaced") {
+        if (!item) item = Object.keys(offered).some((k) => k.startsWith("water_heater_")) ? "water_heater" : Object.keys(offered).some((k) => k.startsWith("heating_")) ? "heating" : null;
+        if (!ITEMS.includes(item)) return { error: "For equipment_replaced, set item to water_heater or heating (or pass a water_heater_ or heating_ fact). Nothing was stored." };
+      } else if (!item) item = guessItem(text); // only picks which safety steps to show
+
+      const before = new Set(W(home, at).needs.map((n) => n.id));
       home.event_seq = (home.event_seq || 0) + 1;
-      const event = { id: `ev-${home.event_seq}`, kind: args.kind, occurred_on: occurred, recorded_at: at.toISOString(), item: item || null, untrusted_text: text, facts_offered: offered, safety: emergency };
-      home.events = [...(home.events || []), event].slice(-200);
+      const event = { id: `ev-${home.event_seq}`, kind: args.kind, occurred_on: occurred, recorded_at: at.toISOString(), item: item || null, untrusted_text: text, facts_offered: offered, safety: emergency, ...(emergency ? { hazards } : {}) };
+      home.events = keepEvents([...(home.events || []), event]);
 
       const out = {};
-      const replaced = [];
+      const replaced = [], reset = [], cleared = [];
       // What each kind does to memory. Only the structured fields count; text never does.
       if (args.kind === "equipment_replaced") {
-        if (!ITEMS.includes(item)) errors.push("For equipment_replaced, say which item: item water_heater or heating.");
-        else {
-          const r = READY[item];
-          const mk = r.age.replace("_age_years", "_made_year");
-          for (const f of [mk, r.fuel]) markNeedsConfirming(home, f, `Replaced on ${fmtDate(occurred)}. Add the new label's details to confirm.`, at);
-          delete home.ready_packs?.[item];
-          delete home.decisions?.[r.decision];
-          logDid(home, `Noted that the ${item === "water_heater" ? "water heater" : "heating"} was replaced on ${fmtDate(occurred)}. Its age now needs confirming.`, at);
-        }
+        const r = READY[item];
+        const mk = r.age.replace("_age_years", "_made_year");
+        for (const f of [mk, r.fuel]) { markNeedsConfirming(home, f, `Replaced on ${fmtDate(occurred)}. Add the new label's details to confirm.`, at); reset.push(f); }
+        if (home.ready_packs?.[item]) { delete home.ready_packs[item]; cleared.push(`ready_pack:${item}`); }
+        if (home.decisions?.[r.decision]) { delete home.decisions[r.decision]; cleared.push(`decision:${r.decision}`); }
+        logDid(home, `Noted that the ${item === "water_heater" ? "water heater" : "heating"} was replaced on ${fmtDate(occurred)}. Its age now needs confirming.`, at);
       }
       if (args.kind === "moved") {
-        expireFacts(home, PLACE_FACTS, occurred, "moved", at);
+        reset.push(...expireFacts(home, PLACE_FACTS, occurred, "moved", at));
+        for (const k of Object.keys(home.ready_packs || {})) cleared.push(`ready_pack:${k}`);
         home.ready_packs = {};
-        for (const id of ["wh_ready", "heat_ready", "reserve_first", "confirm_facts"]) delete home.decisions?.[id];
+        for (const id of ["wh_ready", "heat_ready", "reserve_first", "confirm_facts"]) if (home.decisions?.[id]) { delete home.decisions[id]; cleared.push(`decision:${id}`); }
+        if (home.usage_profile) cleared.push("usage_profile");
         home.usage_profile = null;
         home.moved_on = occurred;
         logDid(home, `Noted a move on ${fmtDate(occurred)}. Facts about the old home are kept but marked expired.`, at);
       }
-      if (args.kind === "fact_observed" && item === "panel") markNeedsConfirming(home, "panel_amperage", `Panel work noted on ${fmtDate(occurred)}. Confirm the new size.`, at);
+      if (args.kind === "fact_observed" && args.item === "panel") { markNeedsConfirming(home, "panel_amperage", `Panel work noted on ${fmtDate(occurred)}. Confirm the new size.`, at); reset.push("panel_amperage"); }
+      // A NEWER bill or notice showing a different plan expires the stored plan, unless the family stated it.
+      // An older one never does (it comes back as a conflict).
       if ((args.kind === "bill_arrived" || args.kind === "rate_notice") && offered.rate_plan) {
         const prev = factView(home, "rate_plan", at);
-        if (isUsable(prev) && prev.value !== offered.rate_plan) {
+        if (isUsable(prev) && prev.value !== offered.rate_plan && prev.source !== "stated" && occurred > prev.observed_on) {
           expireFacts(home, ["rate_plan"], occurred, "a newer bill or notice shows a different plan", at);
           replaced.push({ field: "rate_plan", was: prev.value, was_source: prev.source });
         }
@@ -243,20 +283,20 @@ export function createDoorway({ dir, homeId, grants = ["H1"], table, now = () =>
       const { applied, conflicts } = applyFacts(home, offered, { source: "agent_reported", observedOn: occurred, now: at, source_detail: `record_event ${event.id}` });
       if (args.kind === "bill_arrived") logDid(home, `Noted a bill from ${fmtDate(occurred)}.`, at);
 
-      // Safety first. Emergency words: only the safety reply, no product, rebate or quote content.
+      // Safety first. Any hazard: the safety reply ONLY (no product, quote, rebate or deposit content).
       if (emergency) {
-        const s = safetyFromText(text);
-        out.safety = { level: "emergency", message: s.message, steps: (BROKEN[item]?.safety || []).slice() };
+        out.safety = safetyReply(hazards);
       } else if (args.kind === "equipment_issue") {
-        const state = toState(home, at, { grants: [...g] });
         if (BROKEN[item]) {
-          const bf = brokeFlow(state, item, null, at);
+          const bf = brokeFlow(toState(home, at, { grants: [...g] }), item, null, at, { table, home: ctxOf(home, at) });
           out.safety = { level: "check", message: bf.title, steps: bf.safety };
-          out.next_steps = bf.steps;
-          if (bf.landlord_note) out.landlord_note = bf.landlord_note;
-          if (bf.pack) out.ready_pack = item;
-          if (bf.prepared_at) out.prepared_on = isoDay(bf.prepared_at);
-          if (bf.warnings?.length) out.warnings = bf.warnings.map(warningOut);
+          if (canRead) { // the rest is built from home facts
+            out.next_steps = bf.steps;
+            if (bf.landlord_note) out.landlord_note = bf.landlord_note;
+            if (bf.pack) out.ready_pack = item;
+            if (bf.prepared_at) out.prepared_on = isoDay(bf.prepared_at);
+            if (bf.warnings?.length) out.warnings = bf.warnings.map(warningOut);
+          }
         } else {
           out.safety = { level: "check", message: "Safety first.", steps: [BROKEN.water_heater.safety[0], ...BROKEN.power.safety] };
           out.ask = "Which part of the home is it? Call again with item: water_heater, heating, cooling or power.";
@@ -267,7 +307,16 @@ export function createDoorway({ dir, homeId, grants = ["H1"], table, now = () =>
 
       saveHome(dir, home);
       const after = W(home, at);
-      Object.assign(out, { stored: true, event_id: event.id, facts_applied: applied, conflicts, ...(replaced.length ? { replaced } : {}), ...(errors.length ? { errors } : {}), new_needs: after.needs.filter((n) => !before.has(n.id)).map((n) => ({ id: n.id, kind: n.kind, title: n.title })) });
+      const newNeeds = after.needs.filter((n) => !before.has(n.id));
+      Object.assign(out, {
+        stored: true, event_id: event.id, facts_applied: applied,
+        conflicts: conflicts.map((c) => ({ field: c.field, reason: c.reason, kept_source: c.kept_source, ...(mayRead(c.field) ? { kept: c.kept } : {}) })),
+        ...(replaced.length ? { replaced: replaced.map((r) => ({ field: r.field, was_source: r.was_source, ...(mayRead(r.field) ? { was: r.was } : {}) })) } : {}),
+        ...(reset.length ? { reset: reset.map((f) => ({ field: f, now: args.kind === "moved" ? "expired" : "needs_confirming" })) } : {}),
+        ...(cleared.length ? { cleared } : {}),
+        ...(errors.length ? { errors } : {}),
+        ...(canRead ? { new_needs: newNeeds.map((n) => ({ id: n.id, kind: n.kind, title: n.title })) } : { new_needs_count: newNeeds.length }),
+      });
       return out;
     },
 
@@ -292,7 +341,7 @@ export function createDoorway({ dir, homeId, grants = ["H1"], table, now = () =>
       let next_steps = [];
       if (id === "wh_ready" || id === "heat_ready") {
         const item = id === "wh_ready" ? "water_heater" : "heating";
-        const pack = readyPack(toState(home, at, { grants: [] }), item, { today: at, table });
+        const pack = readyPack(toState(home, at, { grants: [] }), item, { today: at, table, home: ctxOf(home, at) });
         home.ready_packs = { ...(home.ready_packs || {}), [item]: pack };
         logDid(home, `Made your ${item === "water_heater" ? "water heater" : "heating"} ready pack.`, at);
         next_steps = ["Your ready pack is saved. Call get_ready_pack to show it.", "Nothing needs to happen today. If the unit fails, the pack is ready."];
@@ -317,7 +366,9 @@ export function createDoorway({ dir, homeId, grants = ["H1"], table, now = () =>
       throw new InvalidParams("Unknown tool.");
     }
     const a = checkArgs(tool, args);
-    const data = handlers[name](a);
+    let data;
+    try { data = handlers[name](a); }
+    catch (e) { if (e.userFacing) return { ok: false, error: e.message }; throw e; }
     if (data && data.error) return { ok: false, error: data.error };
     return { ok: true, data };
   }

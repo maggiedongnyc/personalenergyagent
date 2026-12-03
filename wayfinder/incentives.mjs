@@ -20,6 +20,7 @@ export const STATUSES = ["open", "waitlisted", "closed", "unknown"];
 export const PROGRAMS = [
   {
     id: "heehra_single_family",
+    serves: { state: "CA", label: "California homes" },
     name: "HEEHRA heat pump rebate (state, income-qualified)",
     runs: "California Energy Commission, through TECH Clean California",
     items: ["water_heater", "heating"],
@@ -37,6 +38,7 @@ export const PROGRAMS = [
   },
   {
     id: "tech_statewide_single_family",
+    serves: { state: "CA", label: "California homes" },
     name: "TECH Clean California heat pump and heat pump water heater incentives (statewide, single-family)",
     runs: "TECH Clean California",
     items: ["water_heater", "heating"],
@@ -49,6 +51,7 @@ export const PROGRAMS = [
   },
   {
     id: "federal_25c",
+    serves: { label: "US taxpayers" },
     name: "Federal Energy Efficient Home Improvement Credit (25C)",
     runs: "IRS",
     items: ["water_heater", "heating"],
@@ -61,6 +64,7 @@ export const PROGRAMS = [
   },
   {
     id: "bayren_home_plus",
+    serves: { region: "bay_area", label: "homes in the 9 Bay Area counties" },
     name: "BayREN Home+ rebates (Bay Area)",
     runs: "Bay Area Regional Energy Network (BayREN)",
     items: ["water_heater", "heating"],
@@ -73,6 +77,7 @@ export const PROGRAMS = [
   },
   {
     id: "bayren_hpwh_contractor",
+    serves: { region: "bay_area", label: "homes in the 9 Bay Area counties" },
     name: "BayREN heat pump water heater contractor incentive (Bay Area)",
     runs: "Bay Area Regional Energy Network (BayREN)",
     items: ["water_heater"],
@@ -85,6 +90,7 @@ export const PROGRAMS = [
   },
   {
     id: "sgip_hpwh",
+    serves: { state: "CA", label: "California homes" },
     name: "SGIP heat pump water heater incentive (state)",
     runs: "California Public Utilities Commission program",
     items: ["water_heater"],
@@ -97,6 +103,7 @@ export const PROGRAMS = [
   },
   {
     id: "pge_esa",
+    serves: { utilities: ["PG&E"], label: "PG&E customers" },
     name: "Energy Savings Assistance (PG&E, income-qualified)",
     runs: "PG&E",
     items: ["water_heater", "heating"],
@@ -109,6 +116,7 @@ export const PROGRAMS = [
   },
   {
     id: "ebd_direct_install",
+    serves: { state: "CA", label: "selected California communities" },
     name: "Equitable Building Decarbonization Direct Install (state, low-income areas)",
     runs: "California Energy Commission; Northern Region: Association for Energy Affordability",
     items: ["water_heater", "heating"],
@@ -121,6 +129,7 @@ export const PROGRAMS = [
   },
   {
     id: "homes_p4p",
+    serves: { state: "CA", label: "California homes" },
     name: "HOMES Pay for Performance rebates (state)",
     runs: "California Energy Commission",
     items: ["water_heater", "heating"],
@@ -146,6 +155,26 @@ export function fmtDate(iso) {
   return `${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][+m[2] - 1]} ${+m[3]}, ${m[1]}`;
 }
 
+// Who a program serves. ctx = { electric_utility, gas_utility, zip } from usable home facts.
+// Returns "yes", "no" (the home is clearly outside) or "unknown" (we can't tell). No ctx = legacy callers = "yes".
+const UTIL_ALIASES = { "PG&E": ["pge", "pacificgasandelectric", "pacificgaselectric", "pacificgasandelectriccompany"] };
+const normUtil = (s) => String(s || "").toLowerCase().replace(/[^a-z]/g, "");
+export function appliesTo(p, ctx) {
+  if (!ctx || !p?.serves) return "yes";
+  const s = p.serves;
+  if (s.utilities) {
+    const known = [ctx.electric_utility, ctx.gas_utility].filter(Boolean).map(normUtil);
+    if (!known.length) return "unknown";
+    return s.utilities.some((u) => (UTIL_ALIASES[u] || [normUtil(u)]).some((a) => known.includes(a))) ? "yes" : "no";
+  }
+  if (s.state === "CA" || s.region) {
+    if (!ctx.zip) return "unknown";
+    if (!/^9[0-6]\d{3}$/.test(ctx.zip)) return "no";
+    return s.region ? "unknown" : "yes"; // we can't map a ZIP to a Bay Area county from checked data
+  }
+  return "yes";
+}
+
 // The money rule. Fixed code; nothing upstream can override it.
 export function canShowMoney(p, today = new Date()) {
   if (!p || !STATUSES.includes(p.status) || p.status !== "open") return false;
@@ -156,11 +185,12 @@ export function canShowMoney(p, today = new Date()) {
 const STATUS_WORD = { open: "Open", waitlisted: "Waitlist only", closed: "Not available", unknown: "Status unknown" };
 
 // One program as the family sees it. Unknown ids are refused: money only comes from the table.
-export function programView(idOrProgram, today = new Date(), table = PROGRAMS) {
+export function programView(idOrProgram, today = new Date(), table = PROGRAMS, ctx) {
   const p = typeof idOrProgram === "string" ? table.find((x) => x.id === idOrProgram) : table.find((x) => x === idOrProgram);
   if (!p) throw new Error("Not in the incentive table. Wayfinder only shows programs it has checked.");
   const fresh = daysSince(p.last_checked, today) <= MAX_AGE_DAYS;
-  const money = canShowMoney(p, today) ? p.amount_text : null;
+  const applies = appliesTo(p, ctx);
+  const money = canShowMoney(p, today) && applies === "yes" ? p.amount_text : null;
   const status = fresh || p.status === "closed" ? p.status : "unknown"; // a stale "open" is not open
   const checked = `checked ${fmtDate(p.last_checked)}`;
   let line;
@@ -168,24 +198,25 @@ export function programView(idOrProgram, today = new Date(), table = PROGRAMS) {
   else if (money) line = `${p.name}: open. ${money}. ${p.status_note} (${checked})`;
   else if (!fresh) line = `${p.name}: status unknown, last checked ${fmtDate(p.last_checked)}. Confirm on the program page before you count on any money.`;
   else line = `${p.name}: ${STATUS_WORD[status].toLowerCase()}. ${p.status_note} Confirm on the program page before you count on any money. (${checked})`;
+  if (applies === "unknown") line = `May not apply to you: only for ${p.serves.label}. ${line}`;
   return {
-    id: p.id, name: p.name, runs: p.runs, status, listed_status: p.status, last_checked: p.last_checked, stale: !fresh,
+    id: p.id, name: p.name, runs: p.runs, status, listed_status: p.status, applies, last_checked: p.last_checked, stale: !fresh,
     source_url: p.source_url, money, must_first: status === "closed" ? [] : p.must_first, line,
     available: status === "open" && !!money,
   };
 }
 
 // Lines for one item ("water_heater" | "heating"), open first, closed last.
-export function incentiveLines(item, today = new Date(), table = PROGRAMS) {
+export function incentiveLines(item, today = new Date(), table = PROGRAMS, ctx) {
   const order = { open: 0, waitlisted: 1, unknown: 2, closed: 3 };
-  return table.filter((p) => !item || p.items.includes(item)).map((p) => programView(p, today, table)).sort((a, b) => order[a.status] - order[b.status]);
+  return table.filter((p) => (!item || p.items.includes(item)) && appliesTo(p, ctx) !== "no").map((p) => programView(p, today, table, ctx)).sort((a, b) => order[a.status] - order[b.status]);
 }
 
 // Warnings for programs that need a reservation approved before buying or installing, and could
 // still pay (not closed). Other "must happen first" steps stay in the program lines.
 export function reservationWarnings(item, today = new Date(), table = PROGRAMS, opts = {}) {
   const needsReservation = new Set(table.filter((p) => p.reservation_first).map((p) => p.id));
-  return incentiveLines(item, today, table).filter((v) => needsReservation.has(v.id) && v.status !== "closed" && v.must_first.length).map((v) => ({
+  return incentiveLines(item, today, table, opts.home).filter((v) => needsReservation.has(v.id) && v.status !== "closed" && v.must_first.length).map((v) => ({
     id: v.id, program: v.name, status: v.status, last_checked: v.last_checked, source_url: v.source_url,
     text: opts.emergency
       ? `${v.name}: ${v.must_first[0]} If you install today, you will likely lose this one. It may still be the right call when you have no hot water or heat.`

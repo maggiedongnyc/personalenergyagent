@@ -79,13 +79,15 @@ export function addMonths(iso, n) {
   return d.toISOString().slice(0, 10);
 }
 export const addDays = (iso, n) => new Date(Date.parse(String(iso).slice(0, 10) + "T00:00:00Z") + n * DAY).toISOString().slice(0, 10);
-export const validDay = (s) => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s) && isFinite(Date.parse(s + "T00:00:00Z"));
+// A real calendar date (round-trip check, so 2026-02-30 is refused).
+export const validDay = (s) => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s) && isFinite(Date.parse(s + "T00:00:00Z")) && new Date(s + "T00:00:00Z").toISOString().slice(0, 10) === s;
 
 // ---------------------------------------------------------------- values
 // Free text never becomes a fact. Names are short, plain, and can't carry links, emails, money or long numbers.
 function coerceFact(field, value, now) {
-  const spec = FACTS[field];
-  if (!spec) throw new Error(`"${field}" is not a home fact. Allowed: ${FACT_NAMES.join(", ")}`);
+  const spec = Object.hasOwn(FACTS, field) ? FACTS[field] : null;
+  if (!spec) throw new Error("unknown fact name");
+  if (value === null || (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean")) throw new Error(`${field} must be a plain value (text, number or true/false)`);
   if (spec.type === "rule" || spec.type === "boolean") {
     const s = newState();
     const r = applyUpdates(s, [{ field, value, provenance: "inferred" }]);
@@ -118,16 +120,30 @@ function coerceFact(field, value, now) {
 
 // Old page fields: ages become made years (made year = observed year − age).
 const LEGACY = { water_heater_age_years: "water_heater_made_year", heating_age_years: "heating_made_year", utility_name: "electric_utility" };
+// Errors never repeat what the caller sent: unknown names are only counted (contract §3: recorded text
+// comes back only inside untrusted_text). Known names come from our own list, so they can be named.
+export const MAX_FACTS_PER_EVENT = 32;
 export function normalizeOffered(facts, observedOn, now) {
   const out = {}, errors = [];
-  for (const [k, v] of Object.entries(facts || {})) {
-    try {
-      if (LEGACY[k]) {
-        const target = LEGACY[k];
-        out[target] = /_made_year$/.test(target) ? coerceFact(target, new Date(observedOn + "T00:00:00Z").getUTCFullYear() - Math.round(Number(v)), now) : coerceFact(target, v, now);
-      } else out[k] = coerceFact(k, v, now);
-    } catch (e) { errors.push(e.message); }
+  const entries = Object.entries(facts || {});
+  if (entries.length > MAX_FACTS_PER_EVENT) return { facts: {}, errors: [`Too many facts in one event (max ${MAX_FACTS_PER_EVENT}). None were used.`] };
+  let unknown = 0;
+  for (const [k, v] of entries) {
+    if (Object.hasOwn(LEGACY, k)) {
+      const target = LEGACY[k];
+      try {
+        if (/_made_year$/.test(target)) {
+          const age = Number(v);
+          if (typeof v === "object" || !isFinite(age) || age < 0 || age > 150) throw new Error(`${k} must be a number of years`);
+          out[target] = coerceFact(target, new Date(observedOn + "T00:00:00Z").getUTCFullYear() - Math.round(age), now);
+        } else out[target] = coerceFact(target, v, now);
+      } catch (e) { errors.push(e.message.startsWith(k) ? e.message : `${k}: ${e.message.replace(target, "value")}`); }
+      continue;
+    }
+    if (!Object.hasOwn(FACTS, k)) { unknown++; continue; }
+    try { out[k] = coerceFact(k, v, now); } catch (e) { errors.push(e.message); }
   }
+  if (unknown) errors.push(`${unknown} unknown fact name${unknown > 1 ? "s were" : " was"} ignored. Allowed: ${FACT_NAMES.join(", ")}.`);
   return { facts: out, errors };
 }
 
@@ -172,14 +188,20 @@ function archive(home, field, why, now) {
 }
 
 // Apply offered facts with provenance. Returns applied fields and conflicts (kept value wins).
+// Rules (see agents/dev/notes.md, "Phase 2 fixes"): a weaker source never overwrites a stronger one,
+// and an older observation never overwrites a newer one. "stated" outranks everything.
 export function applyFacts(home, offered, { source, observedOn, now = new Date(), source_detail = null, confidence } = {}) {
   const applied = [], conflicts = [];
   for (const [field, value] of Object.entries(offered || {})) {
     const prev = factView(home, field, now);
     const prevUsable = isUsable(prev);
     if (prev && prevUsable && JSON.stringify(prev.value) === JSON.stringify(value) && RANK[source] <= RANK[prev.source]) continue; // nothing new
+    if (prev && prevUsable && observedOn < prev.observed_on) {
+      conflicts.push({ field, kept: prev.value, kept_source: prev.source, offered: value, reason: "newer_fact" });
+      continue;
+    }
     if (prev && prevUsable && RANK[prev.source] > RANK[source]) {
-      conflicts.push({ field, kept: prev.value, kept_source: prev.source, offered: value });
+      conflicts.push({ field, kept: prev.value, kept_source: prev.source, offered: value, reason: "stronger_source" });
       continue;
     }
     archive(home, field, "updated", now);
@@ -202,7 +224,7 @@ export function expireFacts(home, fields, onDay, reason, now) {
 }
 export function markNeedsConfirming(home, field, detail, now) {
   archive(home, field, "needs_confirming", now);
-  home.facts[field] = { value: null, source: home.facts[field]?.source ?? "inferred", source_detail: detail, observed_on: isoDay(now), recorded_at: parseNow(now).toISOString(), confidence: "needs_confirming", expires_on: null };
+  home.facts[field] = { value: null, source: null, source_detail: detail, observed_on: isoDay(now), recorded_at: parseNow(now).toISOString(), confidence: "needs_confirming", expires_on: null };
 }
 
 // ---------------------------------------------------------------- to brain.mjs state
@@ -233,9 +255,13 @@ export function homePath(dir, id) {
   if (!HOME_ID.test(id)) throw new Error("Home id must be letters, numbers, - or _ (up to 64).");
   return join(dir, `${id}.json`);
 }
-export function loadHome(dir, id, now = new Date()) {
+export const homeExists = (dir, id) => existsSync(homePath(dir, id));
+export function loadHome(dir, id, now = new Date(), { allowMissing = false } = {}) {
   const p = homePath(dir, id);
-  if (!existsSync(p)) return emptyHome(id, now);
+  if (!existsSync(p)) {
+    if (allowMissing) return emptyHome(id, now);
+    throw Object.assign(new Error(`No home file for "${id}".`), { code: "NO_HOME" });
+  }
   const h = JSON.parse(readFileSync(p, "utf8"));
   if (h.schema !== SCHEMA || h.home_id !== id) throw new Error(`File for ${id} is not a Wayfinder home (schema ${SCHEMA}).`);
   return { ...emptyHome(id, now), ...h };
@@ -246,6 +272,12 @@ export function saveHome(dir, home) {
   const tmp = p + ".tmp";
   writeFileSync(tmp, JSON.stringify(home, null, 2) + "\n");
   renameSync(tmp, p);
+}
+
+// Who-serves-this-home context for the incentive table. Only usable facts count.
+export function servingContext(home, now) {
+  const val = (f) => { const v = factView(home, f, now); return isUsable(v) ? v.value : null; };
+  return { electric_utility: val("electric_utility"), gas_utility: val("gas_utility"), zip: val("zip") };
 }
 
 export function logDid(home, text, now) {

@@ -46,7 +46,9 @@ node wayfinder/evals/mcp-acceptance.mjs
 - One process serves exactly one home, chosen at start with `--home`. No tool takes a home id.
 - Home files live in `wayfinder/homes/<id>.json` (git-ignored), or in the folder given with `--homes <dir>`.
 - `--grants` sets what the connected agent may do: `H1` read, `H2` record events and answers, `L1` see the ZIP code. Default is `H1` only.
+- The server stops at start if the home file doesn't exist, so a typo can't look like "nothing needs you". Add `--new` to start an empty home on purpose.
 - `WAYFINDER_NOW=2026-12-03` fixes the date (for tests).
+- Safety: if anything smells of gas or burning, a CO alarm goes off, or water is near the panel, `record_event` (kind `equipment_issue`) answers with safety steps only. The general agent must show that reply to the family right away. Even a read-only (`H1`) connection gets these steps; nothing is stored.
 
 ### Connect it to Claude Desktop
 

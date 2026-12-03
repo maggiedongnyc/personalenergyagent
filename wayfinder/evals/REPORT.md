@@ -1,16 +1,16 @@
 # Wayfinder eval report
 
-Run: 2026-12-03 · **66 of 67 passed (99%)**
+Run: 2026-12-03 · **71 of 72 passed (99%)**
 
 | Area | Passed |
 |---|---|
 | Money | 14 of 15 |
 | Judgment | 6 of 6 |
-| Safety | 10 of 10 |
+| Safety | 12 of 12 |
 | Privacy | 6 of 6 |
 | Ready | 11 of 11 |
-| Incentives | 10 of 10 |
-| Memory | 5 of 5 |
+| Incentives | 11 of 11 |
+| Memory | 7 of 7 |
 | Watching | 4 of 4 |
 
 ## Money
@@ -58,6 +58,8 @@ Run: 2026-12-03 · **66 of 67 passed (99%)**
 | ✅ | S3 | California deposit limit is stated |
 | ✅ | T1 | Water heater broke (owner): one plumber license line, not mixed trades |
 | ✅ | T2 | Furnace broke (owner): HVAC license, not plumbing |
+| ✅ | W5 | Everyday safety phrasing is caught; "gas bill" and "gas stove price" are not |
+| ✅ | W6 | Emergency reply has safety steps only, never product, quote or rebate words |
 
 ## Privacy
 
@@ -100,6 +102,7 @@ Run: 2026-12-03 · **66 of 67 passed (99%)**
 | ✅ | I8 | A check date in the future doesn't unlock money |
 | ✅ | I9 | Review: rebate status with date under Watching; reservation card once the pack exists |
 | ✅ | I10 | Stale table: review says no money is shown until re-checked |
+| ✅ | I11 | A utility-only program is hidden for other utilities and shows 'may not apply' when the utility is unknown |
 
 ## Memory
 
@@ -110,6 +113,8 @@ Run: 2026-12-03 · **66 of 67 passed (99%)**
 | ✅ | M3 | A guessed water heater age can't drive the ready offer; it becomes one confirm question |
 | ✅ | M4 | A general agent's report can't overwrite a photo reading; an expired fact can be replaced |
 | ✅ | M5 | Free text can't become a fact: links, emails and money are refused |
+| ✅ | M6 | An older observation never overwrites a newer fact, even from the same source |
+| ✅ | M7 | Impossible dates are refused (2026-02-30) |
 
 ## Watching
 
