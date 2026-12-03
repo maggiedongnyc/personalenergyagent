@@ -274,16 +274,51 @@ reg("M2", "An open safety item survives event trimming; a flood of events is cap
   return [ok, `status ${r.data[1].status}; events kept ${kept.length}; 51st event refused ${flood.res[50].result.isError}; safety after cap ${flood.data[51]?.safety?.level}`];
 });
 
-reg("M3", "An older bill never overwrites a newer plan; a newer bill does (unless the family stated it)", () => {
+reg("M3", "Ask first: an old bill vs a newer photo becomes a plain question, nothing is overwritten", () => {
   const dir = homesDir();
-  const old = rpc(dir, "home-A", D, [T("record_event", { kind: "bill_arrived", occurred_on: "2019-01-01", facts: { rate_plan: "E-1" } }), T("home_status")]);
-  const newer = rpc(dir, "home-A", D, [T("record_event", { kind: "bill_arrived", occurred_on: "2026-12-01", facts: { rate_plan: "E-TOU-D" } }), T("home_status")]);
-  const sdir = homesDir((fx) => { fx["home-A"].facts.rate_plan = makeFact("rate_plan", "E-TOU-C", "stated", "2026-11-10"); });
-  const st = rpc(sdir, "home-A", D, [T("record_event", { kind: "bill_arrived", occurred_on: "2026-12-01", facts: { rate_plan: "E-TOU-D" } }), T("home_status")]);
-  const ok = old.data[0].conflicts[0]?.reason === "newer_fact" && old.data[1].facts.rate_plan.value === "E-TOU-C" && !old.data[0].replaced
-    && newer.data[0].replaced?.[0]?.field === "rate_plan" && newer.data[1].facts.rate_plan.value === "E-TOU-D" && newer.data[1].facts.rate_plan.source === "agent_reported"
-    && st.data[1].facts.rate_plan.value === "E-TOU-C" && st.data[0].conflicts[0]?.kept_source === "stated";
-  return [ok, `old bill: ${old.data[1].facts.rate_plan.value}; newer bill: ${newer.data[1].facts.rate_plan.value}; stated kept: ${st.data[1].facts.rate_plan.value}`];
+  const r = rpc(dir, "home-A", D, [T("record_event", { kind: "bill_arrived", occurred_on: "2019-01-01", facts: { rate_plan: "E-1" } }), T("home_status"), T("what_needs_attention")]);
+  const q = r.data[2].needs.find((n) => n.id === "confirm_change_rate_plan");
+  const ok = r.data[1].facts.rate_plan.value === "E-TOU-C" && r.data[0].asked_family?.[0]?.field === "rate_plan" && !!q && /2019 bill says E-1/.test(q.title) && /E-TOU-C/.test(q.title) && /Which is right\?/.test(q.title) && JSON.stringify(q.answers) === '["keep","use_new","not_now"]';
+  return [ok, `plan ${r.data[1].facts.rate_plan.value}; question: "${q?.title}"`];
+});
+
+reg("AF2", "Ask first: a newer bill vs an older photo is also a question, not an overwrite", () => {
+  const r = rpc(homesDir(), "home-A", D, [T("record_event", { kind: "bill_arrived", occurred_on: "2026-12-01", facts: { rate_plan: "E-TOU-D" } }), T("home_status"), T("what_needs_attention")]);
+  const q = r.data[2].needs.find((n) => n.id === "confirm_change_rate_plan");
+  return [r.data[1].facts.rate_plan.value === "E-TOU-C" && /2026 bill says E-TOU-D/.test(q?.title) && !r.data[0].replaced, `plan ${r.data[1].facts.rate_plan.value}; question: "${q?.title}"`];
+});
+
+reg("AF3", "Ask first: use_new applies the offer with its original source and date; keep drops it", () => {
+  const ev = T("record_event", { kind: "bill_arrived", occurred_on: "2026-12-01", facts: { rate_plan: "E-TOU-D" } });
+  const d1 = homesDir(), d2 = homesDir();
+  const a = rpc(d1, "home-A", D, [ev, T("record_decision", { id: "confirm_change_rate_plan", answer: "use_new" }), T("home_status"), T("what_needs_attention")]);
+  const b = rpc(d2, "home-A", D, [ev, T("record_decision", { id: "confirm_change_rate_plan", answer: "keep" }), T("home_status"), T("what_needs_attention")]);
+  const yes = rpc(homesDir(), "home-A", D, [ev, T("record_decision", { id: "confirm_change_rate_plan", answer: "yes" })]);
+  const fa = a.data[2].facts.rate_plan, fb = b.data[2].facts.rate_plan;
+  const gone = (w) => !w.needs.some((n) => n.id === "confirm_change_rate_plan");
+  const ok = fa.value === "E-TOU-D" && fa.source === "agent_reported" && fa.observed_on === "2026-12-01" && gone(a.data[3]) && fb.value === "E-TOU-C" && fb.source === "read_from_photo" && gone(b.data[3]) && yes.res[1].result.isError === true
+    && loadHome(d1, "home-A").fact_history.some((x) => x.field === "rate_plan" && x.value === "E-TOU-C");
+  return [ok, `use_new -> ${fa.value} (${fa.source}, ${fa.observed_on}); keep -> ${fb.value} (${fb.source}); "yes" refused: ${yes.res[1].result.isError}`];
+});
+
+reg("AF4", "Ask first: an unconfirmed offer never reaches the rate comparison", () => {
+  // Current plan E-TOU-D (photo) with usage where E-TOU-D is cheapest: no switch. A bill offers E-TOU-C.
+  // If the offer leaked into the comparison, a "switch to E-TOU-D" saving would appear.
+  const dir = homesDir((fx) => { fx["home-A"].facts.rate_plan = makeFact("rate_plan", "E-TOU-D", "read_from_photo", "2026-11-10"); fx["home-A"].usage_profile = usageFavoringTouD(); });
+  const r = rpc(dir, "home-A", D, [T("record_event", { kind: "bill_arrived", occurred_on: "2026-12-01", facts: { rate_plan: "E-TOU-C" } }), T("what_needs_attention")]);
+  const w = r.data[1];
+  return [!w.needs.some((n) => n.id.startsWith("switch_") || n.money) && w.needs.some((n) => n.id === "confirm_change_rate_plan"), `needs: ${w.needs.map((n) => n.id).join(", ")}`];
+});
+
+reg("AF5", "Ask first: question values follow the grants (no ZIP without L1; no values to a write-only connection)", () => {
+  const dir = homesDir();
+  rpc(dir, "home-A", D, [T("record_event", { kind: "fact_observed", facts: { zip: "11111" } })], { grants: "H2" });
+  const noL1 = rpc(dir, "home-A", D, [T("what_needs_attention")], { grants: "H1" });
+  const withL1 = rpc(dir, "home-A", D, [T("what_needs_attention")], { grants: "H1,L1" });
+  const w2 = rpc(homesDir(), "home-A", D, [T("record_event", { kind: "fact_observed", facts: { zip: "11111", water_heater_made_year: 2020 } })], { grants: "H2" });
+  const q = withL1.data[0].needs.find((n) => n.id === "confirm_change_zip");
+  const ok = !/94612|11111/.test(noL1.raw) && noL1.data[0].needs.some((n) => n.id === "confirm_change_zip") && /11111/.test(q?.title) && /94612/.test(q?.title) && !/94612|2016/.test(w2.raw);
+  return [ok, `H1 no L1 leak: ${/94612|11111/.test(noL1.raw)}; with L1: "${q?.title}"`];
 });
 
 reg("M4", "equipment_replaced needs a structured item (never guessed from text) and says what it reset", () => {

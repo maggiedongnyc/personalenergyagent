@@ -93,11 +93,15 @@ Branch `phase2`. Report: `agents/test/phase2-report.md`. Regression tests: `node
 
 ## Choices for the PM and Maggie to confirm
 
-1. **Which source wins (contract §3 vs §4).** The contract disagreed with itself. §3 says a photo reading is kept and the bill shows up as a conflict. §4 says a bill with a different plan expires `rate_plan` at once. I used this rule:
-   - An older document never overwrites a newer fact. This holds for every source.
-   - "stated" (the family said it) outranks everything.
-   - A weaker source never overwrites a stronger one. The one exception: a **newer** bill or rate notice that shows a different `rate_plan` expires the stored plan and saves the new one as "likely". It doesn't do this if the family stated the plan.
-   - Code: `memory.applyFacts`, and `record_event` in `wayfinder/mcp/doorway.mjs`.
+1. **Which source wins: ask first (Maggie's decision, Dec 3; replaces the earlier rule).** "If there is hard truth (like an old bill), confirm with user before overwrite. Do not automatic overwrite."
+   - An empty or unusable fact gets filled.
+   - The same value changes nothing.
+   - A different value from the family (`stated`) overwrites.
+   - A different value from an `inferred` guess is dropped.
+   - A different value from any other source, of any date, is never written. It becomes one pending question per field (keep / use_new). The newest offer replaces an older one.
+   - Pending offers are stored apart from facts (`home.pending_confirmations`). Nothing reads them for money or decisions.
+   - The old "newer bill expires the plan" exception is gone.
+   - Code: `memory.applyFacts`, `memory.resolvePending`, `watching.pendingItems`, `record_decision` in `wayfinder/mcp/doorway.mjs`. Contract §3/§4 updated to match.
 2. **Safety path with read-only access (H1).** This is the smallest change that fits the contract. With H1 and no H2, `record_event` is listed, but only `kind: equipment_issue` works. It returns safety steps and stores nothing; every other kind is refused. There is still no 6th tool. The `what_needs_attention` and `get_ready_pack` descriptions now carry a one-line safety instruction, and the ready pack has a `safety_note`.
 3. **Safety wording I didn't source.** The gas and burning messages come from the existing `rules.safetyCheck`. Three lines are new and still need a cited source:
    - Carbon monoxide: "get everyone, and pets, outside into fresh air now. Call 911 from outside."

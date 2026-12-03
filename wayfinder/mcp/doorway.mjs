@@ -6,7 +6,7 @@ import { readyPack, brokeFlow, BROKEN, READY, heatingName } from "../brain.mjs";
 import { fmtDate, MAX_AGE_DAYS } from "../incentives.mjs";
 import {
   loadHome, saveHome, toState, factView, isUsable, applyFacts, normalizeOffered, expireFacts, markNeedsConfirming,
-  logDid, isoDay, addDays, validDay, sourceText, servingContext, FACT_NAMES, PLACE_FACTS, FACT_LABEL,
+  logDid, isoDay, addDays, validDay, sourceText, servingContext, resolvePending, FACT_NAMES, PLACE_FACTS, FACT_LABEL,
 } from "../memory.mjs";
 import { watch, detectHazards, safetyReply, SNOOZE_DAYS } from "../watching.mjs";
 
@@ -41,7 +41,7 @@ export const TOOLS = [
   {
     name: "record_event",
     grant: "H2",
-    description: "Tell Wayfinder something happened at the home: a bill or rate notice arrived, equipment has a problem or was replaced, the family moved, an outage, or a fact you observed. Pass facts you know in `facts` (for example {\"rate_plan\": \"E-TOU-C\"}). Put anything the family said in `text`; it is stored as a note only. If something is broken or smells of gas or burning, use kind equipment_issue: the reply starts with safety steps. Facts the family stated or that came from a photo are never overwritten, and an older document never overwrites a newer fact; differences come back as conflicts. For equipment_replaced, set item to water_heater or heating.",
+    description: "Tell Wayfinder something happened at the home: a bill or rate notice arrived, equipment has a problem or was replaced, the family moved, an outage, or a fact you observed. Pass facts you know in `facts` (for example {\"rate_plan\": \"E-TOU-C\"}). Put anything the family said in `text`; it is stored as a note only. If something is broken or smells of gas or burning, use kind equipment_issue: the reply starts with safety steps. Wayfinder never overwrites a fact it already has with a different value: it asks the family which is right (what_needs_attention shows the question). For equipment_replaced, set item to water_heater or heating.",
     inputSchema: {
       type: "object",
       properties: {
@@ -59,10 +59,10 @@ export const TOOLS = [
   {
     name: "record_decision",
     grant: "H2",
-    description: "Pass on the family's answer to an item from what_needs_attention: \"yes\" or \"not_now\". \"Not now\" hides the item for 30 days. \"Yes\" returns the next steps for the family, such as saving a ready pack, or the steps for a rate plan change the family makes in their own utility account. Nothing changes at the utility, and Wayfinder never acts for the family. Safety items can't be snoozed; answer yes only when everyone is safe and it's handled.",
+    description: "Pass on the family's answer to an item from what_needs_attention: \"yes\" or \"not_now\". For a question about a changed fact, answer \"keep\" or \"use_new\". \"Not now\" hides the item for 30 days. \"Yes\" returns the next steps for the family, such as saving a ready pack, or the steps for a rate plan change the family makes in their own utility account. Nothing changes at the utility, and Wayfinder never acts for the family. Safety items can't be snoozed; answer yes only when everyone is safe and it's handled.",
     inputSchema: {
       type: "object",
-      properties: { id: { type: "string", maxLength: 64, description: "The item id from what_needs_attention." }, answer: { type: "string", enum: ["yes", "not_now"] } },
+      properties: { id: { type: "string", maxLength: 64, description: "The item id from what_needs_attention." }, answer: { type: "string", enum: ["yes", "not_now", "keep", "use_new"], description: "yes or not_now. For a question about a changed fact: keep (the current value) or use_new." } },
       required: ["id", "answer"],
       additionalProperties: false,
     },
@@ -255,7 +255,7 @@ export function createDoorway({ dir, homeId, grants = ["H1"], table, now = () =>
       if (args.kind === "equipment_replaced") {
         const r = READY[item];
         const mk = r.age.replace("_age_years", "_made_year");
-        for (const f of [mk, r.fuel]) { markNeedsConfirming(home, f, `Replaced on ${fmtDate(occurred)}. Add the new label's details to confirm.`, at); reset.push(f); }
+        for (const f of [mk, r.fuel]) { markNeedsConfirming(home, f, `Replaced on ${fmtDate(occurred)}. Add the new label's details to confirm.`, at); reset.push(f); delete home.pending_confirmations?.[f]; }
         if (home.ready_packs?.[item]) { delete home.ready_packs[item]; cleared.push(`ready_pack:${item}`); }
         if (home.decisions?.[r.decision]) { delete home.decisions[r.decision]; cleared.push(`decision:${r.decision}`); }
         logDid(home, `Noted that the ${item === "water_heater" ? "water heater" : "heating"} was replaced on ${fmtDate(occurred)}. Its age now needs confirming.`, at);
@@ -268,19 +268,13 @@ export function createDoorway({ dir, homeId, grants = ["H1"], table, now = () =>
         if (home.usage_profile) cleared.push("usage_profile");
         home.usage_profile = null;
         home.moved_on = occurred;
+        if (Object.keys(home.pending_confirmations || {}).length) cleared.push("pending_confirmations");
+        home.pending_confirmations = {};
         logDid(home, `Noted a move on ${fmtDate(occurred)}. Facts about the old home are kept but marked expired.`, at);
       }
       if (args.kind === "fact_observed" && args.item === "panel") { markNeedsConfirming(home, "panel_amperage", `Panel work noted on ${fmtDate(occurred)}. Confirm the new size.`, at); reset.push("panel_amperage"); }
-      // A NEWER bill or notice showing a different plan expires the stored plan, unless the family stated it.
-      // An older one never does (it comes back as a conflict).
-      if ((args.kind === "bill_arrived" || args.kind === "rate_notice") && offered.rate_plan) {
-        const prev = factView(home, "rate_plan", at);
-        if (isUsable(prev) && prev.value !== offered.rate_plan && prev.source !== "stated" && occurred > prev.observed_on) {
-          expireFacts(home, ["rate_plan"], occurred, "a newer bill or notice shows a different plan", at);
-          replaced.push({ field: "rate_plan", was: prev.value, was_source: prev.source });
-        }
-      }
-      const { applied, conflicts } = applyFacts(home, offered, { source: "agent_reported", observedOn: occurred, now: at, source_detail: `record_event ${event.id}` });
+      // Ask first: a different value never overwrites a usable fact; it becomes a question for the family.
+      const { applied, conflicts, pending } = applyFacts(home, offered, { source: "agent_reported", observedOn: occurred, now: at, source_detail: `record_event ${event.id}`, via: args.kind });
       if (args.kind === "bill_arrived") logDid(home, `Noted a bill from ${fmtDate(occurred)}.`, at);
 
       // Safety first. Any hazard: the safety reply ONLY (no product, quote, rebate or deposit content).
@@ -311,6 +305,7 @@ export function createDoorway({ dir, homeId, grants = ["H1"], table, now = () =>
       Object.assign(out, {
         stored: true, event_id: event.id, facts_applied: applied,
         conflicts: conflicts.map((c) => ({ field: c.field, reason: c.reason, kept_source: c.kept_source, ...(mayRead(c.field) ? { kept: c.kept } : {}) })),
+        ...(pending.length ? { asked_family: pending.map((f) => ({ field: f, question_id: `confirm_change_${f}`, note: "Not changed. The family will be asked which value is right." })) } : {}),
         ...(replaced.length ? { replaced: replaced.map((r) => ({ field: r.field, was_source: r.was_source, ...(mayRead(r.field) ? { was: r.was } : {}) })) } : {}),
         ...(reset.length ? { reset: reset.map((f) => ({ field: f, now: args.kind === "moved" ? "expired" : "needs_confirming" })) } : {}),
         ...(cleared.length ? { cleared } : {}),
@@ -325,6 +320,21 @@ export function createDoorway({ dir, homeId, grants = ["H1"], table, now = () =>
       const w = W(home, at);
       const need = w.needs.find((n) => n.id === id);
       if (!need) return { error: "No open item has that id. Call what_needs_attention for the current list." };
+      if (need.kind === "confirm_change") {
+        const field = id.slice("confirm_change_".length);
+        if (answer === "yes") return { error: "Answer keep (the current value) or use_new (the new value), or not_now." };
+        if (answer === "not_now") {
+          home.decisions = { ...(home.decisions || {}), [id]: { answer, at: at.toISOString() } };
+          saveHome(dir, home);
+          return { next_steps: ["I'll keep using the current value and ask again in 30 days."], snoozed_until: addDays(isoDay(at), SNOOZE_DAYS) };
+        }
+        resolvePending(home, field, answer, at);
+        delete home.decisions?.[id];
+        logDid(home, answer === "use_new" ? `You chose the new value for your ${FACT_LABEL[field]}.` : `You kept your current ${FACT_LABEL[field]}.`, at);
+        saveHome(dir, home);
+        return { next_steps: [answer === "use_new" ? `Updated your ${FACT_LABEL[field]}.` : `Kept your ${FACT_LABEL[field]} as it was.`], fact_updated: answer === "use_new", utility_changed: false };
+      }
+      if (answer === "keep" || answer === "use_new") return { error: "keep and use_new are only for questions about a changed fact. Answer yes or not_now." };
       if (need.kind === "safety") {
         if (answer === "not_now") return { next_steps: ["This is a safety item, so it stays until it's handled.", ...need.steps], snoozed_until: null, still_open: true };
         const ev = home.events.find((e) => `safety_${e.id}` === id);

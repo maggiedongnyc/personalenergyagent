@@ -2,6 +2,8 @@
 
 Date: 2026-12-03. Version 0.2 (draft). For two builders: the **agent developer** (Wayfinder background agent + MCP doorway) and the **utility-side builder** (Example Utility door, `core.mjs`, Phase 3).
 
+> **Changed Dec 3 (later).** §3/§4: one "ask first" rule for changing a fact replaces the old contradiction (§3 "kept as conflict" vs §4 "a bill expires `rate_plan` at once").
+>
 > **Changed Dec 3.**
 > - §3 rewritten: the MCP doorway is now **5 tools** (`what_needs_attention`, `get_ready_pack`, `home_status`, `record_event`, `record_decision`). The old 17-tool list is no longer exposed over MCP; it stays as page tools (§7).
 > - §4 new: home memory schema (fields, provenance values, expiry rules).
@@ -56,13 +58,13 @@ Shared rules for every tool:
 | `get_ready_pack` | The ready-before-it-breaks pack for one item | `{item: "water_heater"\|"heating"}` | The pack: equipment (age from year made, source), two options, quote request, license class + check link, CA deposit rule, panel/space checks, incentive lines (recomputed at call time), reservation warnings, `facts_to_confirm[]` (guessed or expired facts the pack used). Renter: `{landlord_note}` and no quotes. | H1 | `brain.readyPack`, `brain.freshPack`, `rules.contractorKit`, `rules.estimatePanelLoad` |
 | `home_status` | What Wayfinder knows about the home, and how sure it is | `{}` | `{facts:{field:{value, source, source_detail, observed_on, confidence, expires_on, expired}}, watching:[text], recent_events:[{kind, occurred_on, untrusted_text}], ready_packs:[item]}`. `zip` only with L1. Never street address, account number or meter id. | H1 (+L1) | `rules.FIELDS`, `rules.SAFE_FIELDS_FOR_LOG`, `brain.review().watch`, new `memory.mjs` |
 | `record_event` | Tell Wayfinder something happened. This is how a general agent passes on what the family said or what arrived in their inbox. | `{kind: "bill_arrived"\|"rate_notice"\|"equipment_issue"\|"equipment_replaced"\|"moved"\|"fact_observed"\|"outage", occurred_on: date, text?: string ≤500, facts?: {field: value}}` | `{stored: true, facts_applied[], conflicts[{field, kept, kept_source, offered}], safety?: {message, steps[]}, new_needs[]}`. `equipment_issue` returns safety steps first, then the ready pack id if one exists (the old "it broke" flow). | H2 | `rules.applyUpdates` (stated always wins), `rules.safetyCheck`, `brain.brokeFlow`, `incentives.installTimingWarnings`, `brain.logDid` |
-| `record_decision` | Pass on the family's yes / not now for a "needs you" item | `{id: string, answer: "yes"\|"not_now"}` | `{next_steps[], snoozed_until?}`. "Yes" on a switch returns steps to do in the utility account. Nothing at any utility changes. | H2 | `brain.decide`, `brain.review` (30-day snooze) |
+| `record_decision` | Pass on the family's yes / not now for a "needs you" item, or keep / use_new for a changed-fact question | `{id: string, answer: "yes"\|"not_now"\|"keep"\|"use_new"}` | `{next_steps[], snoozed_until?}`. "Yes" on a switch returns steps to do in the utility account. `use_new` / `keep` settle a pending confirmation (§4). Nothing at any utility changes. | H2 | `brain.decide`, `brain.review` (30-day snooze) |
 
 **Why `record_decision` passes the gate:** without it, a "needs you" item can never be closed through the general agent, and it would ask again every week. That fights the attention problem the whole phase is for. **Only one extra tool was added;** `compare_my_rates`, `check_incentives` and `it_broke` were cut (roadmap, "Considered and cut").
 
 `record_event` details:
 - `text` is stored as data with `source: agent_reported`. The server never acts on it. It never creates money, never changes a stated fact, and is never copied into a `why`.
-- `facts` go through `applyUpdates` with provenance `agent_reported`. A stated fact or a photo reading is kept; the offer is listed as a conflict.
+- `facts` are saved with provenance `agent_reported` and follow the "ask first" rule in §4. A different value never overwrites a fact Wayfinder already uses; the family is asked.
 - Safety words (gas smell, burning smell, sparks, water on the panel) in `text` trigger the safety reply. This is the one case where `text` changes the output, and it can only add a warning, never remove one.
 - `equipment_replaced` resets that item's `made_year` and `fuel` to "needs confirming" and removes its age-based need.
 - `moved` expires every place-bound fact (§4) and the ready packs.
@@ -77,7 +79,7 @@ File per home: `wayfinder/homes/<id>.json` (git-ignored) **[new]**. Built on `ru
 { value, source, source_detail, observed_on, recorded_at, confidence, expires_on | null }
 ```
 
-**Provenance (`source`), strongest first.** A weaker source never overwrites a stronger one; it shows as a conflict.
+**Provenance (`source`), strongest first.** The order sets default confidence. It does not decide overwrites: see "ask first" below.
 
 | `source` | Meaning | Default `confidence` | Status |
 |---|---|---|---|
@@ -101,7 +103,7 @@ File per home: `wayfinder/homes/<id>.json` (git-ignored) **[new]**. Built on `ru
 | `gas_utility` | public_data → confirmed by bill | on `moved` |
 | `climate_zone` (CEC 1–16) | public_data | on `moved` |
 | `baseline_territory` | read_from_photo (bill) | 12 months, or on `moved` |
-| `rate_plan` | read_from_photo (bill) / stated | 12 months; or at once if a `bill_arrived` or `rate_notice` event shows a different plan |
+| `rate_plan` | read_from_photo (bill) / stated | 12 months. A bill or notice showing a different plan doesn't expire it: it becomes a question (ask first) |
 | `has_solar` | stated / usage file | 12 months |
 | `water_heater_fuel` | read_from_photo / stated | on `equipment_replaced` (water heater) or `moved` |
 | `water_heater_made_year` | read_from_photo / inferred | same as above. Age is computed, never stored. |
@@ -110,6 +112,17 @@ File per home: `wayfinder/homes/<id>.json` (git-ignored) **[new]**. Built on `ru
 | `panel_amperage` | read_from_photo / stated | on `fact_observed` about panel work, or `moved` |
 
 **Migration from today's fields:** `utility_name` → `electric_utility`. `water_heater_age_years` and `heating_age_years` → `*_made_year` (made year = observed year − age). `gas_utility` and `climate_zone` are new. Other `rules.FIELDS` entries (goal, budget, income, measures) stay in the page state; they are not part of the 16.
+
+**One rule for changing a fact: ask first** (Maggie, Dec 3, 2026: "if there is hard truth (like an old bill), confirm with user before overwrite. do not automatic overwrite.")
+- Empty, expired, guessed or "needs confirming" fact: the new value fills it.
+- Same value: nothing changes. A stronger or newer source may refresh the date and source.
+- Different value from a usable fact:
+  - `stated` (the family) overwrites directly. The family decides.
+  - `inferred` is dropped. It shows as a conflict and asks no question.
+  - Any other source (`read_from_photo`, `document`, `agent_reported`, `public_data`) **never overwrites**, whatever its date or rank. It is saved as a pending confirmation: one per field, and a newer offer replaces an older one for the same field. `what_needs_attention` shows it as one plain question (`kind: "confirm_change"`, answers `keep` / `use_new` / `not_now`), for example "Your 2019 bill says E-1, but your photo from Nov 2026 shows E-TOU-C. Which is right?"
+- `record_decision` with `use_new` writes the offer with its original source and date. The old fact goes to history. `keep` drops the offer.
+- Until then, nothing about money or a decision uses the offered value.
+- Values in the question follow the grants: H1 to see them, and L1 as well for the ZIP code.
 
 **Expiry rules:**
 1. An expired fact stays visible with `expired: true`. It is never deleted silently.
