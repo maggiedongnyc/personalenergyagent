@@ -311,6 +311,7 @@ const ui = {
       run.events.push({ type: "kit_copied", t: Date.now() }); queueSave();
     });
   },
+  onPack(p, opts = {}) { const el = addEl(packCard(p, opts)); wirePack(el, p); return el; },
   onRates(r) {
     if (!r.supported) { addEl(`<div class="card"><h3>Rate comparison</h3><p class="small">${esc(r.reason)}</p></div>`); return; }
     const max = Math.max(...r.plans.map((p) => p.cost_high));
@@ -364,7 +365,7 @@ function save() {
       await ref.set({ runs: runs.slice(-15), updated: new Date().toISOString() });
       if (Object.keys(agent.state.fields).length || agent.state.tool.usage_profile) {
         const t = agent.state.tool;
-        savedHome = { fields: JSON.parse(JSON.stringify(agent.state.fields)), usage: t.usage_profile || null, decisions: t.decisions || {}, agent_log: t.agent_log || [], rate_comparison: t.rate_comparison || null, updated: new Date().toISOString() };
+        savedHome = { fields: JSON.parse(JSON.stringify(agent.state.fields)), usage: t.usage_profile || null, decisions: t.decisions || {}, agent_log: t.agent_log || [], rate_comparison: t.rate_comparison || null, ready_packs: t.ready_packs || {}, updated: new Date().toISOString() };
         await db.doc("homes/" + uid).set(savedHome);
       }
       saveOk = true;
@@ -378,17 +379,26 @@ function save() {
   return saving;
 }
 
+// Code-made warning, shown before the AI says anything: about to buy or install while a rebate needs a reservation first.
+function installWarning(text) {
+  const w = __incentives.installTimingWarnings(text);
+  if (!w.length) return;
+  addMsg("bot", `<p><b>Wait before anyone installs.</b></p><ul>${w.map((x) => `<li>${esc(x.text)} <a href="${esc(x.source_url)}" target="_blank" rel="noopener">Source</a>, checked ${esc(__incentives.fmtDate(x.last_checked))}.</li>`).join("")}</ul>`);
+  run.events.push({ type: "install_warning", ids: w.map((x) => x.id), t: Date.now() });
+}
+
 async function send(text, opts = {}) {
   if (busy || !text.trim()) return;
-  if (!sample) { addMsg("bot", md("The agent only runs when this page is open on claude.ai and you're signed in.")); return; }
+  if (!sample) { addMsg("me", md(text)); installWarning(text); addMsg("bot", md("The agent only runs when this page is open on claude.ai and you're signed in.")); return; }
   const st = __rules.stageOf(agent.state).stage;
   if (st === "ESCALATED") { addMsg("bot", md("This session was handed to a person. Press **Start over** to try another scenario.")); return; }
   busy = true; $("send").disabled = true; $("chips").innerHTML = "";
   addMsg("me", md(text));
+  installWarning(text);
   history.push({ role: "user", content: text });
   run.transcript.push({ role: "user", text, t: Date.now() });
   const bubble = addMsg("bot thinking", "Thinking…");
-  const messages = [{ role: "user", content: agent.instructions() + "\n\nReply with: Understood." }, { role: "assistant", content: "Understood." }, ...history.slice(0, -1), { role: "user", content: text + "\n\n[Current context, computed by code]" + agent.context() }];
+  const messages = [{ role: "user", content: agent.instructions() + "\n\nReply with: Understood." }, { role: "assistant", content: "Understood." }, ...history.slice(0, -1), { role: "user", content: text + "\n\n[Current context, computed by code]" + agent.context(text) }];
   try {
     const res = await sample(messages, {
       tools: agent.tools,
@@ -570,15 +580,50 @@ $("broke").addEventListener("click", () => {
     catch (err) { el.innerHTML = `<p class="small">${esc(err.message)}</p>`; return; }
     el.innerHTML = `<h3>${esc(r.title)}</h3>
       <p><b>Safety first</b></p><ul>${r.safety.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
-      ${r.prepared_at ? `<p class="small">✓ You got ready for this on ${esc(fmtTime(r.prepared_at))}. Everything below is already prepared.</p>` : ""}
+      ${r.prepared_at ? `<p class="small">✓ You're already prepared. You got ready for this on ${esc(fmtTime(r.prepared_at))}.</p>` : ""}
+      ${r.pack ? `<div data-packslot></div>` : ""}
+      ${!r.pack && r.warnings?.length ? `<div class="term"><b>Rebates</b><ul>${r.warnings.map((w) => `<li>${esc(w.text)}</li>`).join("")}</ul></div>` : ""}
       <p><b>Next</b></p><ol>${r.steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>
       ${r.landlord_note ? `<p><b>Message to your landlord</b></p><textarea readonly style="width:100%;min-height:110px">${esc(r.landlord_note)}</textarea><button class="btn ghost" type="button" data-copy>Copy message</button>` : ""}`;
     el.querySelector("[data-copy]")?.addEventListener("click", (ev) => { navigator.clipboard?.writeText(r.landlord_note).then(() => (ev.target.textContent = "Copied"), () => {}); });
-    if (r.kit) { ui.onKit(r.kit); $("feed").prepend(el); el.scrollIntoView({ behavior: "smooth", block: "start" }); }
-    __brain.logDid(agent.state, r.renter ? `Your ${__brain.BROKEN[k].label.toLowerCase()} broke: gave you safety steps and a message for your landlord.` : r.kit ? `Your ${__brain.BROKEN[k].label.toLowerCase()} broke: gave you safety steps and an urgent quote request${r.prepared_at ? " you'd already prepared" : ""}.` : `Power or electrical problem: gave you safety steps and what to check.`);
+    if (r.pack) {
+      const w = document.createElement("div");
+      w.innerHTML = packCard(r.pack, { title: "Your ready pack", warnings: r.warnings, quote_request: r.kit?.quote_request });
+      const card = w.firstElementChild; card.style.maxWidth = "none"; card.style.margin = "8px 0";
+      el.querySelector("[data-packslot]").replaceWith(card); wirePack(card, r.pack);
+      $("feed").prepend(el); el.scrollIntoView({ behavior: "smooth", block: "start" });
+    } else if (r.kit) { ui.onKit(r.kit); $("feed").prepend(el); el.scrollIntoView({ behavior: "smooth", block: "start" }); }
+    __brain.logDid(agent.state, r.renter ? `Your ${__brain.BROKEN[k].label.toLowerCase()} broke: gave you safety steps and a message for your landlord.` : r.pack ? `Your ${__brain.BROKEN[k].label.toLowerCase()} broke: gave you safety steps, then opened your ready pack with an urgent quote request.` : r.kit ? `Your ${__brain.BROKEN[k].label.toLowerCase()} broke: gave you safety steps and an urgent quote request${r.prepared_at ? " you'd already prepared" : ""}.` : `Power or electrical problem: gave you safety steps and what to check.`);
     renderSide(); queueSave();
   }, { once: false });
 });
+
+// ---------------------------------------------------------------- ready pack
+function packCard(p, opts = {}) {
+  const e = p.equipment;
+  const src = (u) => (u ? ` <a href="${esc(u)}" target="_blank" rel="noopener">Source</a>` : "");
+  return `<div class="card kit pack" ${opts.id ? `id="${esc(opts.id)}"` : ""}><h3>${opts.title ? esc(opts.title) : `Your ${esc(e.what)} ready pack`}</h3>
+    <p class="small">Made ${esc(fmtTime(p.made_at))}. Keep it; it's saved with your home.</p>
+    ${opts.warnings?.length || p.warnings?.length ? `<div class="term"><b>Before anyone installs</b><ul>${(opts.warnings || p.warnings).map((w) => `<li>${esc(w.text)}${src(w.source_url)}</li>`).join("")}</ul></div>` : ""}
+    <p class="small" style="margin:8px 0 2px"><b>What you have</b></p><ul><li>${esc(e.what[0].toUpperCase() + e.what.slice(1))}: ${e.age != null ? `about ${esc(e.age)} years old (${esc(e.age_from)})` : "age unknown"}, fuel: ${esc(nice(e.fuel))}.</li><li>Plan ahead from ${esc(e.ready_at_years)} years.${src(e.ready_source)}</li></ul>
+    <p class="small" style="margin:8px 0 2px"><b>Ask for ${p.options.length > 1 ? "two prices" : "a price"}</b></p><ol>${p.options.map((o) => `<li>${esc(o)}</li>`).join("")}</ol>
+    <p class="small" style="margin:8px 0 2px"><b>Check before you choose</b></p><ul>${p.checks.map((c) => `<li><b>${esc(c.topic)}:</b> ${esc(c.text)}${src(c.source)}</li>`).join("")}</ul>
+    <p class="small" style="margin:8px 0 2px"><b>Rebates (status and date)</b></p><ul>${p.incentives.map((x) => `<li>${esc(x.line)}${src(x.source_url)}</li>`).join("")}</ul>
+    <p class="small" style="margin:8px 0 2px"><b>Hiring</b></p><ul><li>Look for a ${esc(p.license)} <a href="${esc(p.license_check_url)}" target="_blank" rel="noopener">Check a license</a></li>${p.deposit_rule ? `<li>${esc(p.deposit_rule)}${src(p.deposit_source)}</li>` : ""}</ul>
+    <p class="small" style="margin:8px 0 2px"><b>Your quote request, ready to send</b></p>
+    <textarea readonly aria-label="Ready pack quote request">${esc(opts.quote_request || p.quote_request)}</textarea>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px"><button class="btn" type="button" data-copy>Copy request</button><span class="small" data-copied></span></div>
+    <p class="small" style="margin-top:8px">${esc(p.rule)}</p></div>`;
+}
+function wirePack(el, p) {
+  el.addEventListener("click", async (ev) => {
+    if (!ev.target.closest("[data-copy]")) return;
+    const txt = el.querySelector("textarea");
+    try { await navigator.clipboard.writeText(txt.value); el.querySelector("[data-copied]").textContent = "Copied."; }
+    catch { txt.focus(); txt.select(); el.querySelector("[data-copied]").textContent = "Select all and copy."; }
+    run.events.push({ type: "pack_copied", item: p.item, t: Date.now() }); queueSave();
+  });
+}
 
 // ---------------------------------------------------------------- agent board
 let refreshing = false;
@@ -618,7 +663,7 @@ function renderBoard() {
       <button class="btn" type="button" data-act="yes">${esc(n.yes.label)}</button><button class="btn ghost" type="button" data-act="no">${esc(n.no.label)}</button></div></div>`).join("")
     : `<p class="empty">Nothing right now. I'll put decisions here when something needs you.</p>`;
   $("did").innerHTML = r.did.length ? r.did.map((d) => `<li><span>${esc(d.text)}<time>${esc(fmtTime(d.at))}</time></span></li>`).join("") : `<li class="empty" style="grid-template-columns:1fr">Nothing yet. Add your data and I'll start.</li>`;
-  $("watch").innerHTML = r.watch.length ? r.watch.map((w) => `<li><span>${esc(w.text)}</span></li>`).join("") : `<li class="empty" style="grid-template-columns:1fr">Nothing yet.</li>`;
+  $("watch").innerHTML = r.watch.length ? r.watch.map((w) => `<li><span>${esc(w.text)}${w.source ? ` <a class="src" href="${esc(w.source)}" target="_blank" rel="noopener">Source</a>` : ""}</span></li>`).join("") : `<li class="empty" style="grid-template-columns:1fr">Nothing yet.</li>`;
   boardNeeds = r.needs;
 }
 let boardNeeds = [];
@@ -641,12 +686,15 @@ $("needs").addEventListener("click", (e) => {
   if (y.action === "switch_steps") {
     addEl(`<div class="card photo"><h3>Switching to ${esc(y.plan)}</h3><ol><li>Sign in to your account at pge.com.</li><li>Open your rate plans (the Rate Plan Analyzer lists every plan with your estimated cost).</li><li>Choose <b>${esc(y.plan)}</b> and confirm.</li></ol><p class="small">PG&E allows 2 rate plan changes every 12 months. After two bills, add your usage file again and I'll confirm it's saving you money.</p></div>`);
     __brain.logDid(agent.state, `Gave you the steps to switch to ${y.plan}. After two bills, I'll confirm it's saving you money.`);
-  } else if (y.action === "readiness_kit") {
+  } else if (y.action === "ready_pack") {
     try {
-      const kit = __rules.contractorKit(agent.state, { planning: true, measures: [y.measure], age: y.age });
-      ui.onKit(kit);
-      __brain.logDid(agent.state, `Got you ready for a water heater replacement: a quote request, questions to ask and where to find licensed installers.`);
+      const pack = __brain.saveReadyPack(agent.state, __brain.readyPack(agent.state, y.item));
+      ui.onPack(pack);
+      run.events.push({ type: "ready_pack", item: y.item, t: Date.now() });
+      __brain.logDid(agent.state, `Made your ${y.item === "water_heater" ? "water heater" : "heating"} ready pack: a two-option quote request, checks to do and rebate status. It's saved with your home; "Something broke" opens it.`);
     } catch (err) { addEl(`<div class="card"><p class="small">${esc(err.message)}</p></div>`); }
+  } else if (y.action === "ack") {
+    __brain.logDid(agent.state, `You know to get the rebate reservation approved before anyone installs. I'll keep checking its status.`);
   }
   refresh();
 });
@@ -663,6 +711,7 @@ function restoreHome() {
   agent.state.tool.decisions = savedHome.decisions || {};
   agent.state.tool.agent_log = savedHome.agent_log || [];
   if (savedHome.rate_comparison) agent.state.tool.rate_comparison = savedHome.rate_comparison;
+  if (savedHome.ready_packs) agent.state.tool.ready_packs = savedHome.ready_packs;
   run.events.push({ type: "home_restored", t: Date.now() });
   const line = homeLine(agent.state.fields);
   $("chat").innerHTML = "";

@@ -314,7 +314,9 @@ export const CONTRACTOR_LINKS_CA = [
   { label: "Check a contractor's license (CSLB)", url: "https://www.cslb.ca.gov/OnlineServices/CheckLicenseII/CheckLicense.aspx", why: "Confirm the license is active and see complaints before you sign" },
   { label: "How to compare quotes (The Switch Is On)", url: "https://www.switchison.org/learn/articles/best-heat-pump-contractors-how-to-hire-and-compare-quotes", why: "A checklist for comparing quotes beyond price" },
 ];
-const TRADE = {
+// CSLB, retrieved 2026-12-03: "That down payment should never exceed 10 percent of the contract price or $1,000, whichever is less."
+export const DEPOSIT_RULE_CA = { text: "In California, a home-improvement down payment can't be more than $1,000 or 10% of the price, whichever is less.", url: "https://www.cslb.ca.gov/Consumers/Hire%5FA%5FContractor/Contracts%5FAnd%5FBinding%5FAgreements.aspx" };
+export const TRADE = {
   hpwh: { trade: "plumber", license: "C-36 Plumbing", item: "a heat pump water heater" },
   heat_pump: { trade: "HVAC contractor", license: "C-20 HVAC", item: "a heat pump for heating and cooling" },
   evse: { trade: "electrician", license: "C-10 Electrical", item: "a Level 2 EV charger" },
@@ -336,7 +338,8 @@ export function contractorKit(state, opts = {}) {
   const trades = [...new Map(measures.map((m) => [TRADE[m].license, TRADE[m]])).values()];
   const pf = state.tool.feasibility_findings;
   const lines = [];
-  lines.push(`Hi, I'm looking for a quote to install ${measures.map((m) => TRADE[m].item).join(" and ") || "home electrification work"} at my home in ${zip || "[ZIP]"}.`, "", "About the home:");
+  if (opts.compare) lines.push(`Hi, I'd like two prices for replacing my ${opts.compare.what} at my home in ${zip || "[ZIP]"}:`, `1. ${opts.compare.same}`, `2. ${opts.compare.heat_pump}`, "Please say how many days each one would take.", "", "About the home:");
+  else lines.push(`Hi, I'm looking for a quote to install ${measures.map((m) => TRADE[m].item).join(" and ") || "home electrification work"} at my home in ${zip || "[ZIP]"}.`, "", "About the home:");
   const add = (label, f, fmt = (x) => x) => { const val = v(state, f); if (val !== undefined && val !== "unknown") lines.push(`- ${label}: ${fmt(val)}`); };
   add("Type", "home_type", (x) => String(x).replace(/_/g, " "));
   add("Year built", "year_built"); add("Size", "sqft", (x) => `about ${x} sq ft`);
@@ -360,7 +363,8 @@ export function contractorKit(state, opts = {}) {
       "What exact model and size do you recommend, and why?",
       "Is any electrical work needed, and is it in the quote?",
     ],
-    deposit_rule: inCA ? "In California, a home-improvement down payment can't be more than $1,000 or 10% of the price, whichever is less." : null,
+    deposit_rule: inCA ? DEPOSIT_RULE_CA.text : null,
+    deposit_source: inCA ? DEPOSIT_RULE_CA.url : null,
     quote_request: lines.join("\n"),
     get_quotes_from: emergency ? 2 : 3,
     rule: "Wayfinder doesn't rank or recommend specific companies.",

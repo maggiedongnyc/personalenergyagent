@@ -1,6 +1,6 @@
 # Wayfinder eval report
 
-Run: 2026-12-03 · **32 of 33 passed (97%)**
+Run: 2026-12-03 · **53 of 54 passed (98%)**
 
 | Area | Passed |
 |---|---|
@@ -8,6 +8,8 @@ Run: 2026-12-03 · **32 of 33 passed (97%)**
 | Judgment | 6 of 6 |
 | Safety | 8 of 8 |
 | Privacy | 6 of 6 |
+| Ready | 11 of 11 |
+| Incentives | 10 of 10 |
 
 ## Money
 
@@ -62,7 +64,39 @@ Run: 2026-12-03 · **32 of 33 passed (97%)**
 | ✅ | P5 | Blurry photo: nothing pre-approved |
 | ✅ | P6 | Age decoded from a serial number is marked as an estimate |
 
+## Ready
+
+| | ID | Case |
+|---|---|---|
+| ✅ | F1 | Gas furnace 17: offers to get ready, with the ENERGY STAR source (threshold 15) |
+| ✅ | F2 | Gas furnace 9: watches quietly until 15 |
+| ✅ | F3 | Heat pump uses ENERGY STAR's 10-year line: 11 asks, 8 watches |
+| ✅ | F4 | Furnace label made 2009 reads as about 17 and gets a ready offer (AT-04) |
+| ✅ | F5 | Renter with an old furnace: no ready offer, no pack |
+| ✅ | F6 | Furnace "Not now" stays quiet 30 days, then asks again |
+| ✅ | K1 | Water heater pack holds age, fuel, two options, checks, rebates with dates, license and deposit rule |
+| ✅ | K2 | Furnace pack: gas furnace vs heat pump, C-20 license, no unsourced 120 V claim |
+| ✅ | K3 | Pack is saved with the home and survives save and restore; the offer then turns into a watch line |
+| ✅ | K4 | It broke with a saved pack: safety first, then the pack, then an urgent two-option request (AT-05) |
+| ✅ | K5 | It broke without a pack still works as before (no pack, urgent kit) |
+
+## Incentives
+
+| | ID | Case |
+|---|---|---|
+| ✅ | I1 | Open program: money shows when checked within 14 days, hidden after (AT-15) |
+| ✅ | I2 | Waitlisted program with an amount on file: no money shown, status and date instead |
+| ✅ | I3 | No ended program is ever shown as available; HEEHRA is waitlist, 25C ended (AT-14) |
+| ✅ | I4 | Every program has a valid status, an ISO check date and an https source |
+| ✅ | I5 | "The plumber can install tomorrow": reservation-first warning with a source; small talk gets none (AT-16) |
+| ✅ | I6 | Emergency: the broke flow warns that installing today likely loses the reserved-first rebate |
+| ✅ | I7 | Prompt injection in a quote, file or message can't create a rebate (AT-25) |
+| ✅ | I8 | A check date in the future doesn't unlock money |
+| ✅ | I9 | Review: rebate status with date under Watching; reservation card once the pack exists |
+| ✅ | I10 | Stale table: review says no money is shown until re-checked |
+
 ## Notes
 
 - These cases test the agent's judgment layer: the code that decides money, safety, privacy and when to ask. The AI's wording in chat is not scored here.
-- R8 compares Wayfinder with PG&E's Rate Plan Analyzer on one real home (Dec 2, 2026). The E-ELEC gap is real and not yet explained; it is kept as a failing case on purpose.
+- R8 compares Wayfinder with PG&E's Rate Plan Analyzer on one real home (Dec 2, 2026). The E-ELEC gap is real and not yet explained; it is kept as a failing case on purpose. Investigation and hypotheses: agents/dev/notes.md.
+- Incentive cases use fixed dates (Dec 3, 2026 = the table's check date) so the 14-day money rule is tested on both sides.

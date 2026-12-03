@@ -1,10 +1,21 @@
 // Wayfinder: the agent's own review. Runs in code every time something changes, with no chat.
 // Turns what it knows into: what it did, what needs the homeowner (yes/no), and what it's watching.
 // No LLM in this file.
+import { contractorKit, estimatePanelLoad, TRADE, DEPOSIT_RULE_CA } from "./rules.mjs";
+import { incentiveLines, reservationWarnings, fmtDate, MAX_AGE_DAYS } from "./incentives.mjs";
 
 export const SOURCES = {
   water_heater_age: { url: "https://www.energystar.gov/products/ask-the-experts/when-should-you-replace-your-water-heater", text: "ENERGY STAR suggests planning a replacement once a water heater is over 10 years old, before it becomes an emergency." },
+  // ENERGY STAR "When is it time to replace?", retrieved 2026-12-03: "Your furnace or boiler is more than 15 years old." /
+  // "Your heat pump or air conditioner is more than 10 years old."
+  furnace_age: { url: "https://www.energystar.gov/saveathome/heating-cooling/replace", text: "ENERGY STAR says to consider replacing a furnace or boiler that is more than 15 years old." },
+  heat_pump_age: { url: "https://www.energystar.gov/saveathome/heating-cooling/replace", text: "ENERGY STAR says to consider replacing a heat pump that is more than 10 years old." },
+  // DOE Energy Saver, retrieved 2026-12-03.
+  hpwh_space: { url: "https://www.energy.gov/energysaver/heat-pump-water-heaters", text: "Heat pump water heaters need a spot that stays between 40°F and 90°F all year, with at least 1,000 cubic feet of air space around the unit." },
+  // ACEEE 2024 California field study of plug-in units, retrieved 2026-12-03.
+  plug_in_hpwh: { url: "https://www.aceee.org/sites/default/files/proceedings/ssb24/pdfs/Retrofit%20Market%20Decarbonization%20with%20Plug-In%20HPWHs%20-%20California-wide%20Field%20Study%20Results%20and%20Market%20Commercialization%20Recommendations.pdf", text: "A 120 V plug-in heat pump water heater can use an existing 15 A outlet and share the circuit, so it often avoids a panel upgrade. A standard 240 V unit needs its own 30 A circuit. Plug-in units refill hot water more slowly, so a plumber may suggest a bigger tank." },
 };
+const DAY = 864e5;
 const PLAN_LABEL = { "E-1": "E-1 (tiered)", "E-TOU-C": "E-TOU-C", "E-TOU-D": "E-TOU-D", "EV2-A": "EV2-A", "E-ELEC": "E-ELEC" };
 const SNOOZE_DAYS = 30;
 
@@ -64,19 +75,149 @@ export function review(state, now = Date.now()) {
     const wh = f("water_heater_age_years");
     if (wh == null) {
       need({ id: "wh_photo", title: "Add a photo of your water heater label", why: "I'll read its age and fuel. That's how I get you ready before it breaks, instead of rushing when it fails.", yes: { label: "Add photo", action: "pick_file" }, no: { label: "Not now" } });
-    } else if (wh >= 10) {
-      need({ id: "wh_ready", title: `Your water heater is about ${wh} years old. Get ready before it breaks?`, why: `${SOURCES.water_heater_age.text} I'll prepare a quote request and the questions to ask now, so if it fails it's one decision, not a week of calls.`, source: SOURCES.water_heater_age.url, yes: { label: "Yes, get me ready", action: "readiness_kit", measure: f("water_heater_fuel") === "gas" || !f("water_heater_fuel") ? "hpwh" : "hpwh", age: wh }, no: { label: "Not now" } });
+    } else if (wh >= READY.water_heater.years(state)) {
+      if (state.tool.ready_packs?.water_heater) watch.push({ text: `Your water heater, about ${wh} years old. Your ready pack is saved; "Something broke" opens it.` });
+      else need({ id: "wh_ready", title: `Your water heater is about ${wh} years old. Get ready before it breaks?`, why: `${SOURCES.water_heater_age.text} I'll make a ready pack now: a quote request, the checks to do and the rebate status, so if it fails it's one decision, not a week of calls.`, source: SOURCES.water_heater_age.url, yes: { label: "Yes, get me ready", action: "ready_pack", item: "water_heater", age: wh }, no: { label: "Not now" } });
     } else {
       watch.push({ text: `Your water heater, about ${wh} years old. I'll start getting you ready when it reaches 10.` });
     }
-    const ht = f("heating_age_years");
-    if (ht != null) watch.push({ text: `Your heating system, about ${ht} years old.` });
+    // Furnace path: mirrors the water heater. Threshold from ENERGY STAR (see SOURCES).
+    const ht = f("heating_age_years"), hf = f("heating_fuel");
+    if (ht != null && hf !== "none") {
+      const t = heatingThreshold(hf), name = heatingName(hf);
+      if (ht >= t.years) {
+        if (state.tool.ready_packs?.heating) watch.push({ text: `Your ${name}, about ${ht} years old. Your ready pack is saved; "Something broke" opens it.` });
+        else need({ id: "heat_ready", title: `Your ${name} is about ${ht} years old. Get ready before it breaks?`, why: `${t.source.text} I'll make a ready pack now: a quote request with two options, the checks to do and the rebate status.`, source: t.source.url, yes: { label: "Yes, get me ready", action: "ready_pack", item: "heating", age: ht }, no: { label: "Not now" } });
+      } else {
+        watch.push({ text: `Your ${name}, about ${ht} years old. I'll start getting you ready when it reaches ${t.years}.` });
+      }
+    }
+
+    // Incentive watch: only for items the family is getting ready for.
+    const active = ["water_heater", "heating"].filter((i) => isGettingReady(state, i, now));
+    if (active.length) {
+      const lines = [...new Map(active.flatMap((i) => incentiveLines(i, now)).map((x) => [x.id, x])).values()];
+      const live = lines.filter((x) => x.status !== "closed"), ended = lines.filter((x) => x.status === "closed");
+      for (const x of live) watch.push({ text: `Rebate watch: ${x.line}`, source: x.source_url });
+      if (ended.length) watch.push({ text: `Ended, so I won't count them: ${ended.map((x) => x.name).join("; ")}.` });
+      if (lines.some((x) => x.stale)) watch.push({ text: `Some rebate checks are more than ${MAX_AGE_DAYS} days old. I show no money for those until they're checked again.` });
+      // Ask for attention only once they've chosen to get ready (a saved pack); before that it's just watched.
+      const packed = active.filter((i) => state.tool.ready_packs?.[i]);
+      const warn = [...new Map(packed.flatMap((i) => reservationWarnings(i, now)).map((w) => [w.id, w])).values()][0];
+      if (warn) need({ id: "reserve_first", title: "Before anyone installs: get the rebate reservation approved first", why: `${warn.text} If you might qualify by income, ask your installer to reserve it now. Status: ${warn.status === "waitlisted" ? "waitlist only" : warn.status}, checked ${fmtDate(warn.last_checked)}.`, source: warn.source_url, yes: { label: "Got it", action: "ack" }, no: { label: "Not now" } });
+    }
   }
 
   const headline = needs.length === 0
     ? (did.length ? "All caught up. Nothing needs you right now." : "Add your data and I'll get to work.")
     : `${needs.length} thing${needs.length > 1 ? "s" : ""} need${needs.length > 1 ? "" : "s"} you.`;
   return { headline, needs, did, watch };
+}
+
+// ---------------------------------------------------------------- ready before it breaks
+const LIKE = { gas: "gas", propane: "propane", electric_resistance: "electric" };
+export function heatingThreshold(fuel) {
+  return fuel === "heat_pump" ? { years: 10, source: SOURCES.heat_pump_age } : { years: 15, source: SOURCES.furnace_age };
+}
+export function heatingName(fuel) {
+  return fuel === "heat_pump" ? "heat pump" : fuel === "gas" || fuel === "propane" ? "furnace" : "heating system";
+}
+export const READY = {
+  water_heater: {
+    label: "Water heater", age: "water_heater_age_years", fuel: "water_heater_fuel", decision: "wh_ready", hp: "hpwh", trade: TRADE.hpwh,
+    years: () => 10, source: () => SOURCES.water_heater_age,
+    options(fuel) {
+      const hp = "A heat pump water heater (a standard 240 V model, or a 120 V plug-in model if it fits)";
+      if (fuel === "heat_pump") return { same: "A new heat pump water heater", heat_pump: null };
+      return { same: LIKE[fuel] ? `A new ${LIKE[fuel]} water heater, the same type I have now` : "The same type of water heater I have now", heat_pump: hp };
+    },
+  },
+  heating: {
+    label: "Furnace or heating", age: "heating_age_years", fuel: "heating_fuel", decision: "heat_ready", hp: "heat_pump", trade: TRADE.heat_pump,
+    years: (state) => heatingThreshold(state.fields.heating_fuel?.value).years, source: (state) => heatingThreshold(state.fields.heating_fuel?.value).source,
+    options(fuel) {
+      const hp = "A heat pump for heating and cooling";
+      if (fuel === "heat_pump") return { same: "A new heat pump", heat_pump: null };
+      return { same: LIKE[fuel] ? `A new ${LIKE[fuel]} furnace, the same type I have now` : "The same type of heating system I have now", heat_pump: hp };
+    },
+  },
+};
+
+function isGettingReady(state, item, now) {
+  if (state.tool.ready_packs?.[item]) return true;
+  const r = READY[item], age = state.fields[r.age]?.value;
+  return age != null && age >= r.years(state) && !(state.tool.decisions?.[r.decision]?.answer === "no" && now - Date.parse(state.tool.decisions[r.decision].at) <= SNOOZE_DAYS * DAY);
+}
+
+const FROM = { stated_by_homeowner: "you told me", read_from_photo: "read from your label photo", inferred: "estimated from the serial number, please check", retrieved_from_tool: "from a tool" };
+
+function packChecks(state, item) {
+  const f = (k) => state.fields[k]?.value;
+  const checks = [];
+  const panel = f("panel_amperage");
+  const fit = (measure) => { try { return estimatePanelLoad(state, { intended_measures: [measure] }); } catch { return null; } };
+  if (item === "water_heater") {
+    checks.push({ topic: "Space", text: SOURCES.hpwh_space.text + " Measure the room, or ask the installer to.", source: SOURCES.hpwh_space.url });
+    const r = panel ? fit("hpwh") : null;
+    if (r) {
+      const room = r.primary === "measured" ? r.measured.headroom_amps : r.headroom_after_plan_amps;
+      const fits = r.primary === "measured" ? r.measured.fits : r.fits;
+      checks.push({ topic: "Panel", text: fits ? `Your ${panel} A panel looks like it has room for a 240 V heat pump water heater (about ${room} A left, rough estimate). An electrician must confirm.` : `A 240 V heat pump water heater may not fit your ${panel} A panel (rough estimate). Ask about a 120 V plug-in model first. An electrician must confirm.`, source: null });
+    } else {
+      checks.push({ topic: "Panel", text: "Find the amp rating on your main breaker (for example 100 A) and add a photo. It tells us if a 240 V unit fits.", source: null });
+    }
+    checks.push({ topic: "120 V plug-in option", text: SOURCES.plug_in_hpwh.text, source: SOURCES.plug_in_hpwh.url });
+  } else {
+    const r = panel ? fit("heat_pump") : null;
+    if (r) {
+      const room = r.primary === "measured" ? r.measured.headroom_amps : r.headroom_after_plan_amps;
+      const fits = r.primary === "measured" ? r.measured.fits : r.fits;
+      checks.push({ topic: "Panel", text: fits ? `Your ${panel} A panel looks like it has room for a heat pump (about ${room} A left, rough estimate). An electrician must confirm.` : `A heat pump may not fit your ${panel} A panel without changes (rough estimate). Ask each installer about the electrical work, and get it in the quote.`, source: null });
+    } else {
+      checks.push({ topic: "Panel", text: "Find the amp rating on your main breaker (for example 100 A) and add a photo. It tells us if a heat pump fits.", source: null });
+    }
+    checks.push({ topic: "Space", text: "I don't have a checked source on space needs for heat pumps. Ask each installer where the indoor and outdoor parts would go.", source: null });
+  }
+  return checks;
+}
+
+// The ready pack: one card the family keeps. Built in code from facts, sources and the incentive table.
+export function readyPack(state, item, opts = {}) {
+  const r = READY[item];
+  if (!r) throw new Error("Ready packs exist for the water heater and heating only.");
+  const f = (k) => state.fields[k]?.value;
+  if (f("owns_home") === false || f("home_type") === "rental") throw new Error("This belongs to your landlord. If it breaks, I can draft the message to them.");
+  const today = opts.today ?? new Date();
+  const age = f(r.age), fuel = f(r.fuel);
+  const o = r.options(fuel);
+  const what = item === "water_heater" ? "water heater" : heatingName(fuel);
+  const kit = contractorKit(state, { planning: true, measures: [r.hp], age, compare: o.heat_pump ? { what, same: o.same, heat_pump: o.heat_pump } : null });
+  const zip = f("zip") || "";
+  const inCA = !zip || /^9[0-6]\d{3}$/.test(zip);
+  const src = r.source(state);
+  return {
+    item, label: r.label, made_at: new Date(today).toISOString(),
+    equipment: { what, age: age ?? null, age_from: age != null ? FROM[state.fields[r.age].provenance] || "" : null, fuel: fuel ?? "unknown", ready_at_years: r.years(state), ready_source: src.url },
+    options: [o.same, o.heat_pump].filter(Boolean),
+    quote_request: kit.quote_request,
+    license: `${r.trade.license} license (${r.trade.trade}). Check the number yourself on the state license site.`,
+    license_check_url: "https://www.cslb.ca.gov/OnlineServices/CheckLicenseII/CheckLicense.aspx",
+    deposit_rule: inCA ? DEPOSIT_RULE_CA.text : null,
+    deposit_source: inCA ? DEPOSIT_RULE_CA.url : null,
+    checks: packChecks(state, item),
+    incentives: incentiveLines(item, today),
+    warnings: reservationWarnings(item, today),
+    questions: kit.questions,
+    rule: "Wayfinder doesn't rank or recommend companies. Money lines come only from programs it has checked, with dates.",
+  };
+}
+// Incentive lines depend on today's date (the 14-day money rule), so recompute them whenever a pack is shown.
+export function freshPack(pack, today = new Date(), opts = {}) {
+  return { ...pack, incentives: incentiveLines(pack.item, today), warnings: reservationWarnings(pack.item, today, undefined, opts) };
+}
+export function saveReadyPack(state, pack) {
+  state.tool.ready_packs = { ...(state.tool.ready_packs || {}), [pack.item]: pack };
+  return pack;
 }
 
 export function logDid(state, text, at = new Date().toISOString()) {
@@ -94,7 +235,7 @@ export const BROKEN = {
     safety: [GAS, "If it's leaking, turn off the cold-water valve on the pipe going into the top of the tank.", "Turn the unit off: the breaker for an electric heater, or the gas control to OFF for a gas heater."],
   },
   heating: {
-    label: "Furnace or heating", measures: ["replace_like_for_like", "heat_pump"], age: "heating_age_years",
+    label: "Furnace or heating", measures: ["replace_like_for_like", "heat_pump"], decision: "heat_ready", age: "heating_age_years",
     safety: [GAS, "Never heat the home with an oven, stove, grill or outdoor heater. They can cause carbon monoxide poisoning.", "In freezing weather, open the cabinet doors under sinks so pipes don't freeze."],
   },
   cooling: {
@@ -107,7 +248,7 @@ export const BROKEN = {
   },
 };
 
-export function brokeFlow(state, item, kitFn) {
+export function brokeFlow(state, item, kitFn, today = new Date()) {
   const b = BROKEN[item];
   if (!b) throw new Error("Unknown item");
   const f = (k) => state.fields[k]?.value;
@@ -126,11 +267,26 @@ export function brokeFlow(state, item, kitFn) {
   }
   const prepared = b.decision ? state.tool.decisions?.[b.decision] : null;
   if (prepared?.answer === "yes") out.prepared_at = prepared.at;
+  // The saved ready pack comes first, right after the safety steps.
+  const pack = state.tool.ready_packs?.[item];
+  if (pack) {
+    out.pack = freshPack(pack, today, { emergency: true });
+    out.prepared_at = out.prepared_at || pack.made_at;
+    out.warnings = out.pack.warnings;
+  } else if (READY[item]) {
+    out.warnings = reservationWarnings(item, today, undefined, { emergency: true });
+  }
   out.steps = [
-    "Ask each installer for two prices: the same type of unit, and a heat pump. Ask how many days each one takes.",
+    pack ? "Your ready pack is below. Send its quote request to 2 installers today and say it's urgent." : "Ask each installer for two prices: the same type of unit, and a heat pump. Ask how many days each one takes.",
     "Get at least 2 quotes if you can, even in a rush. Check each license number yourself.",
-    "In California, a deposit can't be more than $1,000 or 10% of the price, whichever is less.",
+    DEPOSIT_RULE_CA.text,
   ];
-  if (kitFn) out.kit = kitFn(state, { planning: true, emergency: true, measures: b.measures, age });
+  const r = READY[item];
+  let compare = null;
+  if (r) {
+    const fuel = f(r.fuel), o = r.options(fuel);
+    if (o.heat_pump) compare = { what: item === "water_heater" ? "water heater" : heatingName(fuel), same: o.same, heat_pump: o.heat_pump };
+  }
+  if (kitFn) out.kit = kitFn(state, { planning: true, emergency: true, measures: b.measures, age, compare });
   return out;
 }
