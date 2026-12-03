@@ -135,6 +135,7 @@ header.top .title p{margin:4px 0 0;color:var(--soft);font-size:14.5px}
 .did{list-style:none;margin:0;padding:0;display:grid;gap:6px;font-size:14.5px}
 .did li{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px}
 .did li::before{content:"✓";color:var(--green-ink);font-weight:700}
+.did li.empty::before{content:none}
 #watch li::before{content:"◔";color:var(--soft)}
 .did time{display:block;font-size:12px;color:var(--soft)}
 .ask summary{display:flex;gap:10px;align-items:baseline;cursor:pointer;list-style:none}
@@ -993,6 +994,9 @@ const TRADE = {
   panel: { trade: "electrician", license: "C-10 Electrical", item: "an electrical panel or service upgrade" },
   induction: { trade: "electrician", license: "C-10 Electrical", item: "a 240 V circuit for an induction range" },
   heat_pump_dryer: { trade: "electrician", license: "C-10 Electrical", item: "a heat pump dryer circuit, if needed" },
+  replace_water_heater: { trade: "plumber", license: "C-36 Plumbing", item: "a replacement water heater of the same type" },
+  replace_furnace: { trade: "HVAC contractor", license: "C-20 HVAC", item: "a replacement furnace of the same type" },
+  replace_ac: { trade: "HVAC contractor", license: "C-20 HVAC", item: "a replacement air conditioner of the same type" },
   replace_like_for_like: { trade: "plumber or HVAC contractor", license: "C-36 Plumbing or C-20 HVAC", item: "a replacement for the failed unit" },
 };
 const LABEL = { gas: "gas", electric_resistance: "electric resistance", heat_pump: "heat pump", propane: "propane", electric: "electric", induction: "induction", none: "none" };
@@ -1807,18 +1811,21 @@ function review(state, now = Date.now()) {
   } else if (rc && rc.supported) {
     const best = rc.plans.find((p) => p.id === rc.best_eligible);
     const period = rc.period.full_year ? "a year" : `your ${rc.period.days} days of data`;
+    const rateSrc = best.source;
+    const basis = " Based on published PG&E rates effective June 1, 2026, checked December 2, 2026.";
+    const short = rc.period.days < 180 ? ` This uses only ${rc.period.days} days of your data, so summer or winter could change the answer.` : "";
     if (!rc.current_plan) {
-      need({ id: "which_plan", kind: "choice", title: "Which rate plan are you on?", why: `Then I can tell you exactly what switching would save. It's printed on your bill, or add a bill photo and I'll read it. Right now ${PLAN_LABEL[best.id]} looks cheapest for you.`, choices: Object.keys(PLAN_LABEL), yes: { label: "Add bill photo", action: "pick_file" }, no: { label: "Not sure" } });
+      need({ id: "which_plan", kind: "choice", title: "Which rate plan are you on?", why: `Then I can tell you exactly what switching would save. It's printed on your bill, or add a bill photo and I'll read it. Right now ${PLAN_LABEL[best.id]} looks cheapest for you.${short}${basis}`, source: rateSrc, choices: Object.keys(PLAN_LABEL), yes: { label: "Add bill photo", action: "pick_file" }, no: { label: "Not sure" } });
     } else if (rc.worth_switching && rc.best_eligible !== rc.current_plan) {
       const amt = rc.saving_annual ?? rc.saving_vs_current;
-      need({ id: `switch_${rc.best_eligible}`, title: `Switch to ${PLAN_LABEL[rc.best_eligible]} and save about $${amt}${rc.saving_annual ? " a year" : ` over ${period}`}?`, why: `I priced your own usage on every plan. ${PLAN_LABEL[rc.current_plan]} would cost $${rc.plans.find((p) => p.id === rc.current_plan).cost} and ${PLAN_LABEL[rc.best_eligible]} $${best.cost} over ${period}. You make the switch in your utility account; I'll walk you through it.`, yes: { label: "Yes, show me how", action: "switch_steps", plan: rc.best_eligible }, no: { label: "Stay on my plan" } });
+      need({ id: `switch_${rc.best_eligible}`, title: `Switch to ${PLAN_LABEL[rc.best_eligible]} and save about $${amt}${rc.saving_annual ? " a year" : ` over ${period}`}?`, why: `I priced your own usage on every plan. ${PLAN_LABEL[rc.current_plan]} would cost $${rc.plans.find((p) => p.id === rc.current_plan).cost} and ${PLAN_LABEL[rc.best_eligible]} $${best.cost} over ${period}. You make the switch in your utility account; I'll walk you through it.${short}${basis}`, source: rateSrc, yes: { label: "Yes, show me how", action: "switch_steps", plan: rc.best_eligible }, no: { label: "Stay on my plan" } });
     } else {
-      watch.push({ text: `Your rate plan. ${PLAN_LABEL[rc.current_plan]} is already your best option; I'll check again when you add newer usage.` });
+      watch.push({ text: `Your rate plan. ${PLAN_LABEL[rc.current_plan]} is already your best option; I'll check again when you add newer usage.${short}${basis}`, source: rateSrc });
     }
     const cheaperLocked = rc.plans.filter((p) => !p.eligible && p.cost < (rc.plans.find((x) => x.id === rc.current_plan) || best).cost);
     if (cheaperLocked.length) {
       const c = cheaperLocked[0], base = rc.plans.find((x) => x.id === rc.current_plan) || best;
-      watch.push({ text: `If you get an EV, home battery or heat pump, ${PLAN_LABEL[c.id]} becomes an option and would cost about $${base.cost - c.cost} less over ${period}.` });
+      watch.push({ text: `If you get an EV, home battery or heat pump, ${PLAN_LABEL[c.id]} becomes an option and would cost about $${base.cost - c.cost} less over ${period} than ${rc.current_plan ? `your ${PLAN_LABEL[rc.current_plan]}` : PLAN_LABEL[best.id]}.${basis}`, source: c.source });
     }
   } else if (rc && !rc.supported) {
     watch.push({ text: rc.reason });
@@ -1987,15 +1994,15 @@ function decide(state, id, answer, at = new Date().toISOString()) {
 const GAS = "If you smell gas, leave the house now and call 911 or your utility's emergency line from outside. Don't flip switches.";
 const BROKEN = {
   water_heater: {
-    label: "Water heater", measures: ["replace_like_for_like", "hpwh"], decision: "wh_ready", age: "water_heater_age_years",
+    label: "Water heater", measures: ["replace_water_heater", "hpwh"], decision: "wh_ready", age: "water_heater_age_years",
     safety: [GAS, "If it's leaking, turn off the cold-water valve on the pipe going into the top of the tank.", "Turn the unit off: the breaker for an electric heater, or the gas control to OFF for a gas heater."],
   },
   heating: {
-    label: "Furnace or heating", measures: ["replace_like_for_like", "heat_pump"], decision: "heat_ready", age: "heating_age_years",
+    label: "Furnace or heating", measures: ["replace_furnace", "heat_pump"], decision: "heat_ready", age: "heating_age_years",
     safety: [GAS, "Never heat the home with an oven, stove, grill or outdoor heater. They can cause carbon monoxide poisoning.", "In freezing weather, open the cabinet doors under sinks so pipes don't freeze."],
   },
   cooling: {
-    label: "Air conditioning", measures: ["replace_like_for_like", "heat_pump"],
+    label: "Air conditioning", measures: ["replace_ac", "heat_pump"],
     safety: ["In extreme heat, move to a cooler place: a cooler room, a friend's home or a public cooling center.", "Drink water, and check on older family members and neighbors."],
   },
   power: {
@@ -2442,7 +2449,7 @@ const ui = {
       <p class="small" style="margin:8px 0 2px"><b>Your quote request, ready to send</b></p>
       <textarea readonly aria-label="Drafted quote request">${esc(k.quote_request)}</textarea>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px"><button class="btn" type="button" data-copy>Copy request</button><span class="small" data-copied></span></div>
-      <p class="small" style="margin-top:8px">${esc(k.rule)} Links checked ${esc(k.last_verified)}.</p></div>`);
+      <p class="small" style="margin-top:8px">${esc(k.rule)}${k.links.length ? ` Links checked ${esc(k.last_verified)}.` : ""}</p></div>`);
     run.events.push({ type: "kit_prepared", t: Date.now() });
     el.addEventListener("click", async (e) => {
       const a = e.target.closest("a[data-kit]");
@@ -2466,7 +2473,7 @@ const ui = {
       return `<div class="rate ${p.id === r.best_eligible ? "best" : p.id === r.current_plan ? "cur" : ""} ${p.eligible ? "" : "na"}"><span>${esc(p.name)}<span class="small">${esc(tag)}</span></span><b>$${esc(val)}${range}</b><span class="bar"><i style="width:${Math.round((p.cost / max) * 100)}%"></i></span></div>`;
     }).join("");
     document.getElementById("ratescard")?.remove();
-    addEl(`<div class="card photo" id="ratescard"><h3>Your usage on each rate plan</h3><p class="small">Estimated electricity cost ${esc(per)}, using your own data and published PG&E rates.</p><div class="rates">${rows}</div><details class="small"><summary>How this was calculated</summary><ul>${r.assumptions.map((a) => `<li>${esc(a)}</li>`).join("")}</ul></details></div>`);
+    addEl(`<div class="card photo" id="ratescard"><h3>Your usage on each rate plan</h3><p class="small">Estimated electricity cost ${esc(per)}, using your own data and published PG&E rates effective June 1, 2026 (checked December 2, 2026). <a class="src" href="${esc(r.plans[0].source)}" target="_blank" rel="noopener">Source</a></p>${r.period.days < 180 ? `<p class="small">⚠️ Only ${esc(r.period.days)} days of data, so summer or winter could change the ranking.</p>` : ""}<div class="rates">${rows}</div><details class="small"><summary>How this was calculated</summary><ul>${r.assumptions.map((a) => `<li>${esc(a)}</li>`).join("")}</ul></details></div>`);
     run.events.push({ type: "rates_compared", best: r.best_eligible, current: r.current_plan, saving: r.saving_vs_current, t: Date.now() });
   },
   onEscalate({ reason, summary, state }) {
@@ -2596,12 +2603,16 @@ async function onUsageFile(file) {
     $("usagecard").innerHTML = `<p class="status" style="color:var(--rose-ink)">${esc(e.message || "Couldn't read that file.")}</p>`;
     addMsg("bot", md(e.message || "I couldn't read that file. Upload the .csv or .xml from your utility's Download My Data page."));
     run.events.push({ type: "usage_error", message: String(e.message || e).slice(0, 200), t: Date.now() });
+    addEl(`<div class="card" style="border-color:var(--rose-ink)"><h3>I couldn't read that file</h3><p class="small">${esc(e.message || "It doesn't look like a usage file.")}</p><p class="small">Use the .csv or .xml from your utility's <b>Green Button: Download My Data</b> page (electric, 12 months). If you got a .zip, open it and add the file inside.</p></div>`);
   } finally { $("usagefile").value = ""; }
 }
 $("usagefile").addEventListener("change", (e) => onUsageFile(e.target.files[0]));
 $("usagecard").addEventListener("click", (e) => {
   if (e.target.id !== "usageclear") return;
   agent.state.tool.usage_profile = null; run.usage = null;
+  agent.state.tool.rate_comparison = null;
+  document.getElementById("ratescard")?.remove();
+  for (const k of ["heating_fuel", "has_central_ac"]) if (agent.state.fields[k]?.provenance === "inferred") delete agent.state.fields[k];
   run.events.push({ type: "usage_removed", t: Date.now() });
   $("usagecard").innerHTML = `<p class="status">Removed. Wayfinder will use estimates again.</p>`;
   renderSide(); queueSave();
@@ -2660,10 +2671,10 @@ const KIND_LABEL = { bill: "Your bill", equipment_label: "Equipment label", othe
 async function onPhotos(files) {
   files = files.filter(Boolean).slice(0, 4);
   if (!files.length) return;
-  if (!sample) { addMsg("bot", md("Photo reading only works when this page is open on **claude.ai** and you're signed in.")); return; }
+  if (!sample) { addEl(`<div class="card"><h3>Photo reading isn't available here</h3><p class="small">It only works when this page is open on claude.ai and you're signed in. You can still add your usage file, or tell Wayfinder the details in Ask Wayfinder.</p></div>`); return; }
   let canSee = false;
   try { canSee = !!(await sample.limits?.())?.images; } catch {}
-  if (!canSee) { addMsg("bot", md("Photo reading isn't available here yet. You can type the details instead.")); run.events.push({ type: "intake_unavailable", t: Date.now() }); return; }
+  if (!canSee) { addEl(`<div class="card"><h3>Photo reading isn't available here yet</h3><p class="small">You can type the details in Ask Wayfinder instead.</p></div>`); run.events.push({ type: "intake_unavailable", t: Date.now() }); return; }
   intakeStart ??= Date.now();
   run.events.push({ type: "intake_started", photos: files.length, t: Date.now() });
   const card = addEl(`<div class="card photo"><h3>Reading ${files.length} photo${files.length > 1 ? "s" : ""}…</h3><p class="small">This takes a few seconds each.</p></div>`);
@@ -2713,9 +2724,13 @@ $("photofile").addEventListener("change", (e) => { onPhotos([...e.target.files])
 // ---------------------------------------------------------------- it broke
 $("broke").addEventListener("click", () => {
   document.getElementById("brokecard")?.remove();
-  const el = addEl(`<div class="card" id="brokecard" style="border-color:var(--rose-ink)"><h3>What broke?</h3><div class="photopick">${Object.entries(__brain.BROKEN).map(([k, b]) => `<button class="chip" type="button" data-broke="${k}">${esc(b.label)}</button>`).join("")}</div></div>`);
+  const known = agent.state.fields.owns_home?.value !== undefined || agent.state.fields.home_type?.value === "rental";
+  const chooser = `<h3>What broke?</h3><div class="photopick">${Object.entries(__brain.BROKEN).map(([k, b]) => `<button class="chip" type="button" data-broke="${k}">${esc(b.label)}</button>`).join("")}</div>`;
+  const el = addEl(`<div class="card" id="brokecard" style="border-color:var(--rose-ink)">${known ? chooser : `<h3>Do you own or rent this home?</h3><p class="small">If you rent, your landlord usually handles repairs, so the steps are different.</p><div class="photopick"><button class="chip" type="button" data-own="yes">I own it</button><button class="chip" type="button" data-own="no">I rent</button></div>`}</div>`);
   el.scrollIntoView({ behavior: "smooth", block: "center" });
   el.addEventListener("click", (e) => {
+    const own = e.target.closest("[data-own]")?.dataset.own;
+    if (own) { __rules.applyUpdates(agent.state, [{ field: "owns_home", value: own === "yes", provenance: "stated_by_homeowner" }]); el.innerHTML = chooser; renderSide(); queueSave(); return; }
     const k = e.target.closest("[data-broke]")?.dataset.broke; if (!k) return;
     run.events.push({ type: "it_broke", item: k, t: Date.now() });
     let r;
@@ -2784,9 +2799,9 @@ async function refresh() {
           rc._usage_to = agent.state.tool.usage_profile?.to; rc._plan = agent.state.fields.rate_plan?.value || null; rc._territory = agent.state.fields.baseline_territory?.value || null;
           if (rc.supported) {
             const best = rc.plans.find((p) => p.id === rc.best_eligible);
-            __brain.logDid(agent.state, rc.current_plan
+            __brain.logDid(agent.state, (rc.current_plan
               ? (rc.worth_switching && rc.best_eligible !== rc.current_plan ? `Priced your usage on 5 PG&E plans. ${rc.best_eligible} would save about $${rc.saving_annual ?? rc.saving_vs_current} versus your ${rc.current_plan}.` : `Priced your usage on 5 PG&E plans. You're already on your best option (${rc.current_plan}, $${rc.plans.find((p) => p.id === rc.current_plan).cost}).`)
-              : `Priced your usage on 5 PG&E plans. ${rc.best_eligible} looks cheapest for you ($${best.cost}).`);
+              : `Priced your usage on 5 PG&E plans. ${rc.best_eligible} looks cheapest for you ($${best.cost}).`) + " (Published PG&E rates, June 2026.)");
           }
         }
       }
@@ -2827,7 +2842,7 @@ $("needs").addEventListener("click", (e) => {
   if (y.action === "pick_file") { $("anyfile").click(); return; }
   __brain.decide(agent.state, n.id, "yes");
   if (y.action === "switch_steps") {
-    addEl(`<div class="card photo"><h3>Switching to ${esc(y.plan)}</h3><ol><li>Sign in to your account at pge.com.</li><li>Open your rate plans (the Rate Plan Analyzer lists every plan with your estimated cost).</li><li>Choose <b>${esc(y.plan)}</b> and confirm.</li></ol><p class="small">PG&E allows 2 rate plan changes every 12 months. After two bills, add your usage file again and I'll confirm it's saving you money.</p></div>`);
+    addEl(`<div class="card photo"><h3>Switching to ${esc(y.plan)}</h3><ol><li>Sign in to your account at pge.com.</li><li>Open your rate plans (the Rate Plan Analyzer lists every plan with your estimated cost).</li><li>Choose <b>${esc(y.plan)}</b> and confirm.</li></ol><p class="small">PG&E's Rate Plan Analyzer says you can change your rate plan 2 times every 12 months. After two bills, add your usage file again and I'll confirm it's saving you money.</p></div>`);
     __brain.logDid(agent.state, `Gave you the steps to switch to ${y.plan}. After two bills, I'll confirm it's saving you money.`);
   } else if (y.action === "ready_pack") {
     try {

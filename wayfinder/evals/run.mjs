@@ -97,6 +97,12 @@ add("Incentives", "I8", "A check date in the future doesn't unlock money", () =>
 add("Incentives", "I9", "Review: rebate status with date under Watching; reservation card once the pack exists", () => { const s = owner(); const before = B.review(s, DEC3.getTime()); B.saveReadyPack(s, B.readyPack(s, "water_heater", { today: DEC3 })); const after = B.review(s, DEC3.getTime()); return before.watch.some((w) => /HEEHRA.*waitlist.*Dec 3, 2026/.test(w.text)) && !before.needs.some((x) => x.id === "reserve_first") && after.needs.some((x) => x.id === "reserve_first" && /techcleanca\.com/.test(x.source)) && after.watch.some((w) => /Ended, so I won't count them: .*25C/.test(w.text)); });
 add("Incentives", "I10", "Stale table: review says no money is shown until re-checked", () => { const r = B.review(owner(), new Date("2026-12-20T12:00:00Z").getTime()); return r.watch.some((w) => /more than 14 days old/.test(w.text)) && !r.watch.some((w) => /No cost to households/.test(w.text)); });
 
+// ---------- Fixes from the independent tester (Dec 3, 2026)
+add("Safety", "T1", "Water heater broke (owner): one plumber license line, not mixed trades", () => { const r = B.brokeFlow(st([["owns_home", true], ["zip", "94110"]]), "water_heater", R.contractorKit); return r.kit.trades.length === 1 && r.kit.trades[0].license_class === "C-36 Plumbing"; });
+add("Safety", "T2", "Furnace broke (owner): HVAC license, not plumbing", () => { const r = B.brokeFlow(st([["owns_home", true], ["zip", "94110"]]), "heating", R.contractorKit); return r.kit.trades.every((t) => /C-20/.test(t.license_class)); });
+add("Money", "T3", "Every rate decision card carries a source and the rate date", async () => { const ag = A.createAgent({}); ag.attachUsage({ ...july(flat), days_covered: 31 }); await ag.tools.find((t) => t.name === "compare_my_rates").execute({}); const n = B.review(ag.state).needs.find((x) => x.id === "which_plan"); return !!n.source && /June 1, 2026/.test(n.why); });
+add("Money", "T4", "Less than 6 months of data: warns that seasons could change the answer", async () => { const ag = A.createAgent({}); ag.attachUsage({ ...july(flat), days_covered: 31 }); await ag.tools.find((t) => t.name === "compare_my_rates").execute({}); return /only 31 days/.test(B.review(ag.state).needs.find((x) => x.id === "which_plan").why); });
+
 // ---------- run
 const results = [];
 for (const c of cases) { let ok = false, err = ""; try { ok = !!(await c.fn()); } catch (e) { err = e.message; } results.push({ ...c, ok, err }); }

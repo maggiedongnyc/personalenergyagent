@@ -51,18 +51,21 @@ export function review(state, now = Date.now()) {
   } else if (rc && rc.supported) {
     const best = rc.plans.find((p) => p.id === rc.best_eligible);
     const period = rc.period.full_year ? "a year" : `your ${rc.period.days} days of data`;
+    const rateSrc = best.source;
+    const basis = " Based on published PG&E rates effective June 1, 2026, checked December 2, 2026.";
+    const short = rc.period.days < 180 ? ` This uses only ${rc.period.days} days of your data, so summer or winter could change the answer.` : "";
     if (!rc.current_plan) {
-      need({ id: "which_plan", kind: "choice", title: "Which rate plan are you on?", why: `Then I can tell you exactly what switching would save. It's printed on your bill, or add a bill photo and I'll read it. Right now ${PLAN_LABEL[best.id]} looks cheapest for you.`, choices: Object.keys(PLAN_LABEL), yes: { label: "Add bill photo", action: "pick_file" }, no: { label: "Not sure" } });
+      need({ id: "which_plan", kind: "choice", title: "Which rate plan are you on?", why: `Then I can tell you exactly what switching would save. It's printed on your bill, or add a bill photo and I'll read it. Right now ${PLAN_LABEL[best.id]} looks cheapest for you.${short}${basis}`, source: rateSrc, choices: Object.keys(PLAN_LABEL), yes: { label: "Add bill photo", action: "pick_file" }, no: { label: "Not sure" } });
     } else if (rc.worth_switching && rc.best_eligible !== rc.current_plan) {
       const amt = rc.saving_annual ?? rc.saving_vs_current;
-      need({ id: `switch_${rc.best_eligible}`, title: `Switch to ${PLAN_LABEL[rc.best_eligible]} and save about $${amt}${rc.saving_annual ? " a year" : ` over ${period}`}?`, why: `I priced your own usage on every plan. ${PLAN_LABEL[rc.current_plan]} would cost $${rc.plans.find((p) => p.id === rc.current_plan).cost} and ${PLAN_LABEL[rc.best_eligible]} $${best.cost} over ${period}. You make the switch in your utility account; I'll walk you through it.`, yes: { label: "Yes, show me how", action: "switch_steps", plan: rc.best_eligible }, no: { label: "Stay on my plan" } });
+      need({ id: `switch_${rc.best_eligible}`, title: `Switch to ${PLAN_LABEL[rc.best_eligible]} and save about $${amt}${rc.saving_annual ? " a year" : ` over ${period}`}?`, why: `I priced your own usage on every plan. ${PLAN_LABEL[rc.current_plan]} would cost $${rc.plans.find((p) => p.id === rc.current_plan).cost} and ${PLAN_LABEL[rc.best_eligible]} $${best.cost} over ${period}. You make the switch in your utility account; I'll walk you through it.${short}${basis}`, source: rateSrc, yes: { label: "Yes, show me how", action: "switch_steps", plan: rc.best_eligible }, no: { label: "Stay on my plan" } });
     } else {
-      watch.push({ text: `Your rate plan. ${PLAN_LABEL[rc.current_plan]} is already your best option; I'll check again when you add newer usage.` });
+      watch.push({ text: `Your rate plan. ${PLAN_LABEL[rc.current_plan]} is already your best option; I'll check again when you add newer usage.${short}${basis}`, source: rateSrc });
     }
     const cheaperLocked = rc.plans.filter((p) => !p.eligible && p.cost < (rc.plans.find((x) => x.id === rc.current_plan) || best).cost);
     if (cheaperLocked.length) {
       const c = cheaperLocked[0], base = rc.plans.find((x) => x.id === rc.current_plan) || best;
-      watch.push({ text: `If you get an EV, home battery or heat pump, ${PLAN_LABEL[c.id]} becomes an option and would cost about $${base.cost - c.cost} less over ${period}.` });
+      watch.push({ text: `If you get an EV, home battery or heat pump, ${PLAN_LABEL[c.id]} becomes an option and would cost about $${base.cost - c.cost} less over ${period} than ${rc.current_plan ? `your ${PLAN_LABEL[rc.current_plan]}` : PLAN_LABEL[best.id]}.${basis}`, source: c.source });
     }
   } else if (rc && !rc.supported) {
     watch.push({ text: rc.reason });
@@ -231,15 +234,15 @@ export function decide(state, id, answer, at = new Date().toISOString()) {
 const GAS = "If you smell gas, leave the house now and call 911 or your utility's emergency line from outside. Don't flip switches.";
 export const BROKEN = {
   water_heater: {
-    label: "Water heater", measures: ["replace_like_for_like", "hpwh"], decision: "wh_ready", age: "water_heater_age_years",
+    label: "Water heater", measures: ["replace_water_heater", "hpwh"], decision: "wh_ready", age: "water_heater_age_years",
     safety: [GAS, "If it's leaking, turn off the cold-water valve on the pipe going into the top of the tank.", "Turn the unit off: the breaker for an electric heater, or the gas control to OFF for a gas heater."],
   },
   heating: {
-    label: "Furnace or heating", measures: ["replace_like_for_like", "heat_pump"], decision: "heat_ready", age: "heating_age_years",
+    label: "Furnace or heating", measures: ["replace_furnace", "heat_pump"], decision: "heat_ready", age: "heating_age_years",
     safety: [GAS, "Never heat the home with an oven, stove, grill or outdoor heater. They can cause carbon monoxide poisoning.", "In freezing weather, open the cabinet doors under sinks so pipes don't freeze."],
   },
   cooling: {
-    label: "Air conditioning", measures: ["replace_like_for_like", "heat_pump"],
+    label: "Air conditioning", measures: ["replace_ac", "heat_pump"],
     safety: ["In extreme heat, move to a cooler place: a cooler room, a friend's home or a public cooling center.", "Drink water, and check on older family members and neighbors."],
   },
   power: {

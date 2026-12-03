@@ -323,6 +323,9 @@ export const TRADE = {
   panel: { trade: "electrician", license: "C-10 Electrical", item: "an electrical panel or service upgrade" },
   induction: { trade: "electrician", license: "C-10 Electrical", item: "a 240 V circuit for an induction range" },
   heat_pump_dryer: { trade: "electrician", license: "C-10 Electrical", item: "a heat pump dryer circuit, if needed" },
+  replace_water_heater: { trade: "plumber", license: "C-36 Plumbing", item: "a replacement water heater of the same type" },
+  replace_furnace: { trade: "HVAC contractor", license: "C-20 HVAC", item: "a replacement furnace of the same type" },
+  replace_ac: { trade: "HVAC contractor", license: "C-20 HVAC", item: "a replacement air conditioner of the same type" },
   replace_like_for_like: { trade: "plumber or HVAC contractor", license: "C-36 Plumbing or C-20 HVAC", item: "a replacement for the failed unit" },
 };
 const LABEL = { gas: "gas", electric_resistance: "electric resistance", heat_pump: "heat pump", propane: "propane", electric: "electric", induction: "induction", none: "none" };
