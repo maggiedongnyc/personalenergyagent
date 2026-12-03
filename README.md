@@ -1,57 +1,30 @@
-# Agent Handshake (utilityhandshake)
+# Personal Energy Agent
 
-A prototype of how a utility could let customers' personal AI agents help with life events (buying an EV, moving, renovating) without handing over the keys.
+An independent side project by Maggie Dong, built on personal time from public information. Not affiliated with any utility.
 
-- **Public tools** need no login (rebate rules, rate plans, program conflicts, panel triage).
-- **Customer data** needs a consent token with named scopes (`usage:read`, `enrollments:read`).
-- **Actions** need `application:draft` and still stop at a draft. The customer confirms in the utility's own channel.
+**The idea:** a homeowner's agent that knows the home and gets it ready *before* something breaks. It compares rate plans on the family's own usage, prepares a water heater or furnace replacement before the unit fails, and watches rebates over time. The agent recommends; the family decides.
 
-Personal project. Not affiliated with any utility. Rules are modeled on public California utility programs as of Nov 2026; prices are illustrative; customers are synthetic.
+## What's here
 
-## Files
-
-| File | What it is |
+| Folder | What it is |
 |---|---|
-| `core.mjs` | Rule engine + tool registry (shared by server and page) |
-| `server.mjs` | Zero-dependency MCP server over stdio (JSON-RPC 2.0) |
-| `demo-client.mjs` | Scripted agent that runs the full handshake |
-| `page.html` | Case-study page template |
-| `build.mjs` | Inlines `core.mjs` into the page → `dist/index.html` |
-| `dist/index.html` | Self-contained page, drop into any static host |
+| `wayfinder/` | The homeowner agent (a single web page). Rules for money, safety and eligibility live in code, not in prompts. |
+| `wayfinder/evals/` | The eval set and its latest report (`REPORT.md`). |
+| `core.mjs`, `server.mjs`, `demo-client.mjs` | "Agent Handshake": an MCP server for a fictional utility, showing how a customer's agent could connect with consent and draft-only actions. |
+| `agents/` | Outputs of the agent workflow: product vision, roadmap, shared contract and acceptance tests (`pm/`), utility door inventory (`doors/`), and the independent tester's report (`test/`). |
 
-## Run
+## Run it
+
+Needs Node.js 18 or newer. No dependencies.
 
 ```bash
-node demo-client.mjs      # full handshake in the terminal
-node server.mjs           # stdio MCP server
-node build.mjs            # rebuild dist/index.html after edits
+node wayfinder/build.mjs        # builds wayfinder/dist/index.html
+node wayfinder/evals/run.mjs    # runs the eval set and writes evals/REPORT.md
+node demo-client.mjs            # scripted handshake with the fictional utility server
 ```
 
-Connect from Claude Desktop (`claude_desktop_config.json`):
+The page's photo reading and chat use Claude and run only when the page is published on claude.ai. Everything else (usage upload, rate comparison, readiness, "Something broke") runs in any browser.
 
-```json
-{ "mcpServers": { "utility-gateway": { "command": "node", "args": ["/absolute/path/to/server.mjs"] } } }
-```
+## Data and privacy
 
-Then ask: "I bought a used EV last month. I'm customer C-1001. What should I do?"
-
-## Put it on the portfolio (Vercel)
-
-Copy `dist/index.html` to `public/agent-handshake/index.html` in the site repo (or `agent-handshake.html`) and deploy. It loads only Google Fonts.
-
-## What's real vs simulated
-
-| Layer | Real standard | In this prototype |
-|---|---|---|
-| Discovery | MCP `tools/list`; A2A agent card | Real MCP; agent card not yet |
-| Agent identity | Web Bot Auth / HTTP message signatures | Agent sends an id |
-| Consent | OAuth 2.1 (MCP authorization spec) | Scoped, expiring token, auto-approved |
-| Data | Green Button Connect | Synthetic usage |
-| Actions | Human confirmation | Draft-only, no submit tool exists |
-
-## Next
-
-1. Real OAuth 2.1 consent screen (authorization code + PKCE).
-2. Signed agent identity check.
-3. A2A agent card at `/.well-known/agent-card.json`.
-4. More life events: new home, renovation, new business service.
+No real customer data is stored in this repository. Sample usage files are synthetic. Rates come from published PG&E residential tariffs (effective June 1, 2026); anything that acts like a utility uses a fictional "Example Utility".
