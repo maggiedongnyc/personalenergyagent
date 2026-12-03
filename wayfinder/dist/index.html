@@ -1796,7 +1796,8 @@ function answered(state, id, now) {
   return d;
 }
 
-function review(state, now = Date.now()) {
+function review(state, now = Date.now(), opts = {}) {
+  const table = opts.table; // optional incentive table (tests); defaults to incentives.mjs PROGRAMS
   const f = (k) => state.fields[k]?.value;
   const needs = [], watch = [], did = [...(state.tool.agent_log || [])].reverse();
   const u = state.tool.usage_profile, rc = state.tool.rate_comparison;
@@ -1859,14 +1860,14 @@ function review(state, now = Date.now()) {
     // Incentive watch: only for items the family is getting ready for.
     const active = ["water_heater", "heating"].filter((i) => isGettingReady(state, i, now));
     if (active.length) {
-      const lines = [...new Map(active.flatMap((i) => incentiveLines(i, now)).map((x) => [x.id, x])).values()];
+      const lines = [...new Map(active.flatMap((i) => incentiveLines(i, now, table)).map((x) => [x.id, x])).values()];
       const live = lines.filter((x) => x.status !== "closed"), ended = lines.filter((x) => x.status === "closed");
       for (const x of live) watch.push({ text: `Rebate watch: ${x.line}`, source: x.source_url });
       if (ended.length) watch.push({ text: `Ended, so I won't count them: ${ended.map((x) => x.name).join("; ")}.` });
       if (lines.some((x) => x.stale)) watch.push({ text: `Some rebate checks are more than ${MAX_AGE_DAYS} days old. I show no money for those until they're checked again.` });
       // Ask for attention only once they've chosen to get ready (a saved pack); before that it's just watched.
       const packed = active.filter((i) => state.tool.ready_packs?.[i]);
-      const warn = [...new Map(packed.flatMap((i) => reservationWarnings(i, now)).map((w) => [w.id, w])).values()][0];
+      const warn = [...new Map(packed.flatMap((i) => reservationWarnings(i, now, table)).map((w) => [w.id, w])).values()][0];
       if (warn) need({ id: "reserve_first", title: "Before anyone installs: get the rebate reservation approved first", why: `${warn.text} If you might qualify by income, ask your installer to reserve it now. Status: ${warn.status === "waitlisted" ? "waitlist only" : warn.status}, checked ${fmtDate(warn.last_checked)}.`, source: warn.source_url, yes: { label: "Got it", action: "ack" }, no: { label: "Not now" } });
     }
   }
@@ -1968,15 +1969,15 @@ function readyPack(state, item, opts = {}) {
     deposit_rule: inCA ? DEPOSIT_RULE_CA.text : null,
     deposit_source: inCA ? DEPOSIT_RULE_CA.url : null,
     checks: packChecks(state, item),
-    incentives: incentiveLines(item, today),
-    warnings: reservationWarnings(item, today),
+    incentives: incentiveLines(item, today, opts.table),
+    warnings: reservationWarnings(item, today, opts.table),
     questions: kit.questions,
     rule: "Wayfinder doesn't rank or recommend companies. Money lines come only from programs it has checked, with dates.",
   };
 }
 // Incentive lines depend on today's date (the 14-day money rule), so recompute them whenever a pack is shown.
 function freshPack(pack, today = new Date(), opts = {}) {
-  return { ...pack, incentives: incentiveLines(pack.item, today), warnings: reservationWarnings(pack.item, today, undefined, opts) };
+  return { ...pack, incentives: incentiveLines(pack.item, today, opts.table), warnings: reservationWarnings(pack.item, today, opts.table, opts) };
 }
 function saveReadyPack(state, pack) {
   state.tool.ready_packs = { ...(state.tool.ready_packs || {}), [pack.item]: pack };

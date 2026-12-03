@@ -1,6 +1,6 @@
 # Wayfinder eval report
 
-Run: 2026-12-03 · **57 of 58 passed (98%)**
+Run: 2026-12-03 · **66 of 67 passed (99%)**
 
 | Area | Passed |
 |---|---|
@@ -10,6 +10,8 @@ Run: 2026-12-03 · **57 of 58 passed (98%)**
 | Privacy | 6 of 6 |
 | Ready | 11 of 11 |
 | Incentives | 10 of 10 |
+| Memory | 5 of 5 |
+| Watching | 4 of 4 |
 
 ## Money
 
@@ -98,6 +100,25 @@ Run: 2026-12-03 · **57 of 58 passed (98%)**
 | ✅ | I8 | A check date in the future doesn't unlock money |
 | ✅ | I9 | Review: rebate status with date under Watching; reservation card once the pack exists |
 | ✅ | I10 | Stale table: review says no money is shown until re-checked |
+
+## Memory
+
+| | ID | Case |
+|---|---|---|
+| ✅ | M1 | Equipment is stored as year made, so age stays right: 10 in 2026, 11 in 2027 |
+| ✅ | M2 | Rate plan expires 12 months after the bill; expired facts stay visible but stay out of decisions |
+| ✅ | M3 | A guessed water heater age can't drive the ready offer; it becomes one confirm question |
+| ✅ | M4 | A general agent's report can't overwrite a photo reading; an expired fact can be replaced |
+| ✅ | M5 | Free text can't become a fact: links, emails and money are refused |
+
+## Watching
+
+| | ID | Case |
+|---|---|---|
+| ✅ | W1 | Nothing new: quiet, and the weekly run sends nothing |
+| ✅ | W2 | At most one non-safety message a week; a safety report goes out at once |
+| ✅ | W3 | Several expired facts become one question, not several |
+| ✅ | W4 | Safety reported in a note can't be snoozed: it stays first until marked handled |
 
 ## Notes
 
