@@ -327,7 +327,7 @@ const LABEL = { gas: "gas", electric_resistance: "electric resistance", heat_pum
 
 export function contractorKit(state, opts = {}) {
   const st = stageOf(state);
-  const emergency = v(state, "urgency") === "emergency";
+  const emergency = v(state, "urgency") === "emergency" || !!opts.emergency;
   if (!opts.planning && !(st.stage === "READY_TO_ACT" || (emergency && st.stage !== "ESCALATED")))
     throw new Error(`Not yet: the project is at ${st.stage}. Finish the earlier steps (panel check, money, order) before contacting contractors.`);
   const measures = (opts.measures || v(state, "intended_measures") || []).filter((m) => TRADE[m]);
@@ -362,7 +362,7 @@ export function contractorKit(state, opts = {}) {
     ],
     deposit_rule: inCA ? "In California, a home-improvement down payment can't be more than $1,000 or 10% of the price, whichever is less." : null,
     quote_request: lines.join("\n"),
-    get_quotes_from: 3,
+    get_quotes_from: emergency ? 2 : 3,
     rule: "Wayfinder doesn't rank or recommend specific companies.",
     last_verified: "2026-12-02",
   };

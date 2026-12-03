@@ -152,7 +152,7 @@ aside.side{background:none;padding:0;overflow:visible;display:grid}
 <div class="app">
   <header class="top">
     <div class="title"><h1>Wayfinder</h1><p>Your personal home energy agent. It reviews your data, does the work, and asks you only for decisions.</p></div>
-    <div class="addbar"><label class="btn" for="anyfile">Add your data</label><input type="file" id="anyfile" accept="image/*,.csv,.xml,.zip,text/csv,text/xml,application/xml" multiple><span class="status">Bill or equipment-label photos, or your usage file (.csv or .xml). Paste or drop works too.</span></div>
+    <div class="addbar"><label class="btn" for="anyfile">Add your data</label><button class="btn warn" type="button" id="broke">Something broke</button><input type="file" id="anyfile" accept="image/*,.csv,.xml,.zip,text/csv,text/xml,application/xml" multiple><span class="status">Bill or equipment-label photos, or your usage file (.csv or .xml). Paste or drop works too.</span></div>
     <div class="note"><b>Test version.</b> Your session is saved so it can be improved. Don't type your street address or account numbers.</div>
   </header>
   <div class="board">
@@ -556,6 +556,29 @@ function renderReadings(card, readings) {
   });
 }
 $("photofile").addEventListener("change", (e) => { onPhotos([...e.target.files]); e.target.value = ""; });
+
+// ---------------------------------------------------------------- it broke
+$("broke").addEventListener("click", () => {
+  document.getElementById("brokecard")?.remove();
+  const el = addEl(`<div class="card" id="brokecard" style="border-color:var(--rose-ink)"><h3>What broke?</h3><div class="photopick">${Object.entries(__brain.BROKEN).map(([k, b]) => `<button class="chip" type="button" data-broke="${k}">${esc(b.label)}</button>`).join("")}</div></div>`);
+  el.scrollIntoView({ behavior: "smooth", block: "center" });
+  el.addEventListener("click", (e) => {
+    const k = e.target.closest("[data-broke]")?.dataset.broke; if (!k) return;
+    run.events.push({ type: "it_broke", item: k, t: Date.now() });
+    let r;
+    try { r = __brain.brokeFlow(agent.state, k, __rules.contractorKit); }
+    catch (err) { el.innerHTML = `<p class="small">${esc(err.message)}</p>`; return; }
+    el.innerHTML = `<h3>${esc(r.title)}</h3>
+      <p><b>Safety first</b></p><ul>${r.safety.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
+      ${r.prepared_at ? `<p class="small">✓ You got ready for this on ${esc(fmtTime(r.prepared_at))}. Everything below is already prepared.</p>` : ""}
+      <p><b>Next</b></p><ol>${r.steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>
+      ${r.landlord_note ? `<p><b>Message to your landlord</b></p><textarea readonly style="width:100%;min-height:110px">${esc(r.landlord_note)}</textarea><button class="btn ghost" type="button" data-copy>Copy message</button>` : ""}`;
+    el.querySelector("[data-copy]")?.addEventListener("click", (ev) => { navigator.clipboard?.writeText(r.landlord_note).then(() => (ev.target.textContent = "Copied"), () => {}); });
+    if (r.kit) { ui.onKit(r.kit); $("feed").prepend(el); el.scrollIntoView({ behavior: "smooth", block: "start" }); }
+    __brain.logDid(agent.state, r.renter ? `Your ${__brain.BROKEN[k].label.toLowerCase()} broke: gave you safety steps and a message for your landlord.` : r.kit ? `Your ${__brain.BROKEN[k].label.toLowerCase()} broke: gave you safety steps and an urgent quote request${r.prepared_at ? " you'd already prepared" : ""}.` : `Power or electrical problem: gave you safety steps and what to check.`);
+    renderSide(); queueSave();
+  }, { once: false });
+});
 
 // ---------------------------------------------------------------- agent board
 let refreshing = false;

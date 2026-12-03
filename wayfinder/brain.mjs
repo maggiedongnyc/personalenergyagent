@@ -85,3 +85,52 @@ export function logDid(state, text, at = new Date().toISOString()) {
 export function decide(state, id, answer, at = new Date().toISOString()) {
   state.tool.decisions = { ...(state.tool.decisions || {}), [id]: { answer, at } };
 }
+
+// "It broke": safety first, then what was already prepared. Deterministic; no LLM.
+const GAS = "If you smell gas, leave the house now and call 911 or your utility's emergency line from outside. Don't flip switches.";
+export const BROKEN = {
+  water_heater: {
+    label: "Water heater", measures: ["replace_like_for_like", "hpwh"], decision: "wh_ready", age: "water_heater_age_years",
+    safety: [GAS, "If it's leaking, turn off the cold-water valve on the pipe going into the top of the tank.", "Turn the unit off: the breaker for an electric heater, or the gas control to OFF for a gas heater."],
+  },
+  heating: {
+    label: "Furnace or heating", measures: ["replace_like_for_like", "heat_pump"], age: "heating_age_years",
+    safety: [GAS, "Never heat the home with an oven, stove, grill or outdoor heater. They can cause carbon monoxide poisoning.", "In freezing weather, open the cabinet doors under sinks so pipes don't freeze."],
+  },
+  cooling: {
+    label: "Air conditioning", measures: ["replace_like_for_like", "heat_pump"],
+    safety: ["In extreme heat, move to a cooler place: a cooler room, a friend's home or a public cooling center.", "Drink water, and check on older family members and neighbors."],
+  },
+  power: {
+    label: "Power or electrical", measures: [],
+    safety: ["Check your utility's outage map first. If the whole street is out, it's not your home.", "If a breaker keeps tripping or you smell burning, leave it off and call a licensed electrician.", "Never run a generator indoors or in a garage."],
+  },
+};
+
+export function brokeFlow(state, item, kitFn) {
+  const b = BROKEN[item];
+  if (!b) throw new Error("Unknown item");
+  const f = (k) => state.fields[k]?.value;
+  const renter = f("owns_home") === false || f("home_type") === "rental";
+  const out = { item, title: `${b.label}: here's what to do`, safety: b.safety, renter, steps: [] };
+  const age = b.age ? f(b.age) : null;
+  if (renter) {
+    const facts = [age != null ? `It's about ${age} years old.` : null].filter(Boolean).join(" ");
+    out.steps = ["Tell your landlord in writing today, and keep a copy.", "Ask when someone will come, and write down the answer.", "Take a photo of the problem in case you need it later."];
+    out.landlord_note = `Hi, the ${b.label.toLowerCase()} at my unit stopped working today. ${facts} Could you send someone to fix it as soon as possible? Please let me know when to expect them. Thank you.`.replace(/\s+/g, " ").trim();
+    return out;
+  }
+  if (item === "power") {
+    out.steps = ["If only your home is out, check the main breaker in your panel.", "If the problem continues, call a licensed electrician (California license class C-10)."];
+    return out;
+  }
+  const prepared = b.decision ? state.tool.decisions?.[b.decision] : null;
+  if (prepared?.answer === "yes") out.prepared_at = prepared.at;
+  out.steps = [
+    "Ask each installer for two prices: the same type of unit, and a heat pump. Ask how many days each one takes.",
+    "Get at least 2 quotes if you can, even in a rush. Check each license number yourself.",
+    "In California, a deposit can't be more than $1,000 or 10% of the price, whichever is less.",
+  ];
+  if (kitFn) out.kit = kitFn(state, { planning: true, emergency: true, measures: b.measures, age });
+  return out;
+}

@@ -152,7 +152,7 @@ aside.side{background:none;padding:0;overflow:visible;display:grid}
 <div class="app">
   <header class="top">
     <div class="title"><h1>Wayfinder</h1><p>Your personal home energy agent. It reviews your data, does the work, and asks you only for decisions.</p></div>
-    <div class="addbar"><label class="btn" for="anyfile">Add your data</label><input type="file" id="anyfile" accept="image/*,.csv,.xml,.zip,text/csv,text/xml,application/xml" multiple><span class="status">Bill or equipment-label photos, or your usage file (.csv or .xml). Paste or drop works too.</span></div>
+    <div class="addbar"><label class="btn" for="anyfile">Add your data</label><button class="btn warn" type="button" id="broke">Something broke</button><input type="file" id="anyfile" accept="image/*,.csv,.xml,.zip,text/csv,text/xml,application/xml" multiple><span class="status">Bill or equipment-label photos, or your usage file (.csv or .xml). Paste or drop works too.</span></div>
     <div class="note"><b>Test version.</b> Your session is saved so it can be improved. Don't type your street address or account numbers.</div>
   </header>
   <div class="board">
@@ -997,7 +997,7 @@ const LABEL = { gas: "gas", electric_resistance: "electric resistance", heat_pum
 
 function contractorKit(state, opts = {}) {
   const st = stageOf(state);
-  const emergency = v(state, "urgency") === "emergency";
+  const emergency = v(state, "urgency") === "emergency" || !!opts.emergency;
   if (!opts.planning && !(st.stage === "READY_TO_ACT" || (emergency && st.stage !== "ESCALATED")))
     throw new Error(`Not yet: the project is at ${st.stage}. Finish the earlier steps (panel check, money, order) before contacting contractors.`);
   const measures = (opts.measures || v(state, "intended_measures") || []).filter((m) => TRADE[m]);
@@ -1032,7 +1032,7 @@ function contractorKit(state, opts = {}) {
     ],
     deposit_rule: inCA ? "In California, a home-improvement down payment can't be more than $1,000 or 10% of the price, whichever is less." : null,
     quote_request: lines.join("\n"),
-    get_quotes_from: 3,
+    get_quotes_from: emergency ? 2 : 3,
     rule: "Wayfinder doesn't rank or recommend specific companies.",
     last_verified: "2026-12-02",
   };
@@ -1628,7 +1628,56 @@ function decide(state, id, answer, at = new Date().toISOString()) {
   state.tool.decisions = { ...(state.tool.decisions || {}), [id]: { answer, at } };
 }
 
-return { SOURCES, pendingWork, review, logDid, decide };
+// "It broke": safety first, then what was already prepared. Deterministic; no LLM.
+const GAS = "If you smell gas, leave the house now and call 911 or your utility's emergency line from outside. Don't flip switches.";
+const BROKEN = {
+  water_heater: {
+    label: "Water heater", measures: ["replace_like_for_like", "hpwh"], decision: "wh_ready", age: "water_heater_age_years",
+    safety: [GAS, "If it's leaking, turn off the cold-water valve on the pipe going into the top of the tank.", "Turn the unit off: the breaker for an electric heater, or the gas control to OFF for a gas heater."],
+  },
+  heating: {
+    label: "Furnace or heating", measures: ["replace_like_for_like", "heat_pump"], age: "heating_age_years",
+    safety: [GAS, "Never heat the home with an oven, stove, grill or outdoor heater. They can cause carbon monoxide poisoning.", "In freezing weather, open the cabinet doors under sinks so pipes don't freeze."],
+  },
+  cooling: {
+    label: "Air conditioning", measures: ["replace_like_for_like", "heat_pump"],
+    safety: ["In extreme heat, move to a cooler place: a cooler room, a friend's home or a public cooling center.", "Drink water, and check on older family members and neighbors."],
+  },
+  power: {
+    label: "Power or electrical", measures: [],
+    safety: ["Check your utility's outage map first. If the whole street is out, it's not your home.", "If a breaker keeps tripping or you smell burning, leave it off and call a licensed electrician.", "Never run a generator indoors or in a garage."],
+  },
+};
+
+function brokeFlow(state, item, kitFn) {
+  const b = BROKEN[item];
+  if (!b) throw new Error("Unknown item");
+  const f = (k) => state.fields[k]?.value;
+  const renter = f("owns_home") === false || f("home_type") === "rental";
+  const out = { item, title: `${b.label}: here's what to do`, safety: b.safety, renter, steps: [] };
+  const age = b.age ? f(b.age) : null;
+  if (renter) {
+    const facts = [age != null ? `It's about ${age} years old.` : null].filter(Boolean).join(" ");
+    out.steps = ["Tell your landlord in writing today, and keep a copy.", "Ask when someone will come, and write down the answer.", "Take a photo of the problem in case you need it later."];
+    out.landlord_note = `Hi, the ${b.label.toLowerCase()} at my unit stopped working today. ${facts} Could you send someone to fix it as soon as possible? Please let me know when to expect them. Thank you.`.replace(/\s+/g, " ").trim();
+    return out;
+  }
+  if (item === "power") {
+    out.steps = ["If only your home is out, check the main breaker in your panel.", "If the problem continues, call a licensed electrician (California license class C-10)."];
+    return out;
+  }
+  const prepared = b.decision ? state.tool.decisions?.[b.decision] : null;
+  if (prepared?.answer === "yes") out.prepared_at = prepared.at;
+  out.steps = [
+    "Ask each installer for two prices: the same type of unit, and a heat pump. Ask how many days each one takes.",
+    "Get at least 2 quotes if you can, even in a rush. Check each license number yourself.",
+    "In California, a deposit can't be more than $1,000 or 10% of the price, whichever is less.",
+  ];
+  if (kitFn) out.kit = kitFn(state, { planning: true, emergency: true, measures: b.measures, age });
+  return out;
+}
+
+return { SOURCES, pendingWork, review, logDid, decide, BROKEN, brokeFlow };
 })();
 const __agent = (() => {
 // Wayfinder agent: instructions + tools. Model-agnostic: `createAgent` takes UI hooks and
@@ -2259,6 +2308,29 @@ function renderReadings(card, readings) {
   });
 }
 $("photofile").addEventListener("change", (e) => { onPhotos([...e.target.files]); e.target.value = ""; });
+
+// ---------------------------------------------------------------- it broke
+$("broke").addEventListener("click", () => {
+  document.getElementById("brokecard")?.remove();
+  const el = addEl(`<div class="card" id="brokecard" style="border-color:var(--rose-ink)"><h3>What broke?</h3><div class="photopick">${Object.entries(__brain.BROKEN).map(([k, b]) => `<button class="chip" type="button" data-broke="${k}">${esc(b.label)}</button>`).join("")}</div></div>`);
+  el.scrollIntoView({ behavior: "smooth", block: "center" });
+  el.addEventListener("click", (e) => {
+    const k = e.target.closest("[data-broke]")?.dataset.broke; if (!k) return;
+    run.events.push({ type: "it_broke", item: k, t: Date.now() });
+    let r;
+    try { r = __brain.brokeFlow(agent.state, k, __rules.contractorKit); }
+    catch (err) { el.innerHTML = `<p class="small">${esc(err.message)}</p>`; return; }
+    el.innerHTML = `<h3>${esc(r.title)}</h3>
+      <p><b>Safety first</b></p><ul>${r.safety.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
+      ${r.prepared_at ? `<p class="small">✓ You got ready for this on ${esc(fmtTime(r.prepared_at))}. Everything below is already prepared.</p>` : ""}
+      <p><b>Next</b></p><ol>${r.steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>
+      ${r.landlord_note ? `<p><b>Message to your landlord</b></p><textarea readonly style="width:100%;min-height:110px">${esc(r.landlord_note)}</textarea><button class="btn ghost" type="button" data-copy>Copy message</button>` : ""}`;
+    el.querySelector("[data-copy]")?.addEventListener("click", (ev) => { navigator.clipboard?.writeText(r.landlord_note).then(() => (ev.target.textContent = "Copied"), () => {}); });
+    if (r.kit) { ui.onKit(r.kit); $("feed").prepend(el); el.scrollIntoView({ behavior: "smooth", block: "start" }); }
+    __brain.logDid(agent.state, r.renter ? `Your ${__brain.BROKEN[k].label.toLowerCase()} broke: gave you safety steps and a message for your landlord.` : r.kit ? `Your ${__brain.BROKEN[k].label.toLowerCase()} broke: gave you safety steps and an urgent quote request${r.prepared_at ? " you'd already prepared" : ""}.` : `Power or electrical problem: gave you safety steps and what to check.`);
+    renderSide(); queueSave();
+  }, { once: false });
+});
 
 // ---------------------------------------------------------------- agent board
 let refreshing = false;
