@@ -1,6 +1,6 @@
 # Personal Energy Agent
 
-An independent side project by Maggie Dong, built on personal time from public information. Not affiliated with any utility.
+An independent research project by Maggie Dong.
 
 **The idea:** a homeowner's agent that knows the home and gets it ready *before* something breaks. It compares rate plans on the family's own usage, prepares a water heater or furnace replacement before the unit fails, and watches rebates over time. The agent recommends; the family decides.
 
