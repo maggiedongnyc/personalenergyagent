@@ -1,19 +1,17 @@
 # Questions for Maggie
 
-Date: 2026-12-03. Only things you can answer better than public research. Please answer from public knowledge and your own experience only; nothing confidential from work.
+Date: 2026-12-03.
 
-1. **E-ELEC gap.** Our E-ELEC estimate is 11% below PG&E's Rate Plan Analyzer on one home; the other 4 plans are within 2%. From public tariff knowledge, what might the tool include that we don't? (A different base charge, a plan-specific credit, a different baseline?)
+> **Changed Dec 3.** Replaced the old list. Answered or no longer needed: furnace age (ENERGY STAR, 15 years), open water heater programs (incentive table built), which agent first for facts (the fact-tool idea is dropped). Please answer from public knowledge and your own experience only; nothing confidential from work.
 
-2. **Furnace "get ready" age.** We use 10+ years for water heaters (ENERGY STAR). What age would you trust for gas furnaces in California, and from which public source?
+1. **First general agent for the doorway.** Which one should we connect first: Claude Desktop (runs local stdio servers today), or one you actually use (dots, Muse, Spark)? And do you know if any of them lets a third-party tool run on a schedule? That decides whether the general-agent path can ever be proactive.
 
-3. **Your own agent as a third party.** Do you know of any public CPUC decision or utility rule that says whether a customer's *own* AI agent counts as the customer or as a third party for data sharing?
+2. **Channel in Phase 2.** OK to stay owner-only (the weekly scheduled task, your own home) for all of Phase 2? Email needs a sending domain with SPF/DKIM. Text needs US 10DLC registration as a business. Both mean hosting. Is any of that worth it for a portfolio project?
 
-4. **Open water heater money today.** TECH's statewide single-family HPWH reservations ended Nov 2025, and HEEHRA is waitlisted. Which public programs do you believe are still open for a PG&E-territory homeowner replacing a gas water heater? We'll verify each one.
+3. **Address lookup.** Address-first onboarding sends the address to the Census Geocoder (a federal server). Everything else is looked up locally from CEC files. Is that acceptable, or should onboarding start from ZIP only and give up on utility and climate-zone guesses at the street level?
 
-5. **Utility events that hurt.** Which utility notices do families most often miss and pay for later: rate changes, program end dates, high-bill alerts, something else? This decides whether email reading earns a place.
+4. **Silence.** When nothing needs the family, we send nothing. Would you (or interviewees) rather get a short "all fine" note once a month, so you know it's still working? This is the one rule that most changes how the product feels.
 
-6. **Interviews.** Have any of the 8–10 homeowner interviews happened? If yes, did families rank the bill or the equipment first? That fills the open sixth slot in Phase 1.
+5. **E-ELEC gap.** Still 11% below PG&E's Rate Plan Analyzer on one home; the other 4 plans are within 2%. From public tariff knowledge, what might the tool include that we don't?
 
-7. **First general agent.** Which general agent should we test with first: one you or your interviewees actually use (dots, Muse, Spark, Claude)? It changes the AT-19/AT-20 setup.
-
-8. **Portfolio line.** Is it fine for the public demo to show real PG&E tariff names and prices next to a fictional "Example Utility" door? Or should the demo use only fictional names, to avoid any look of work affiliation?
+6. **Portfolio line.** Is it fine for the public demo to show real PG&E tariff names and prices next to a fictional "Example Utility" door? Or should the demo use only fictional names?
