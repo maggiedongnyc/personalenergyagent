@@ -5,7 +5,7 @@ import { review, BROKEN, READY, heatingThreshold, heatingName } from "./brain.mj
 import { safetyCheck, newState } from "./rules.mjs";
 import { compareRates, RATES } from "./rates.mjs";
 import { fmtDate } from "./incentives.mjs";
-import { toState, factView, isUsable, unusableFacts, parseNow, isoDay, addDays, FACT_LABEL, PLACE_FACTS, servingContext } from "./memory.mjs";
+import { toState, factView, isUsable, unusableFacts, parseNow, isoDay, addDays, FACT_LABEL, FACTS, PLACE_FACTS, servingContext } from "./memory.mjs";
 
 const DAY = 864e5;
 export const SNOOZE_DAYS = 30;
@@ -137,6 +137,47 @@ export function openSafety(home) {
   });
 }
 
+// Pending confirmations (memory.applyFacts): one plain question per field, choices keep / use_new.
+// Values appear only to connections allowed to read them (ZIP needs L1). Free-text names never go in a title.
+const MONTH = (iso) => { const m = /^(\d{4})-(\d{2})/.exec(String(iso || "")); return m ? `${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][+m[2] - 1]} ${m[1]}` : "an unknown date"; };
+const YEAR = (iso) => String(iso || "").slice(0, 4) || "an undated";
+function showValue(field, v) {
+  if (FACTS[field]?.type === "name") return null; // short names can still carry text: keep them out of titles
+  if (typeof v === "boolean") return v ? "yes" : "no";
+  return String(v).replace(/_/g, " ");
+}
+function offeredPhrase(o, val) {
+  const say = val == null ? "says something different" : `says ${val}`;
+  if (o.via === "bill_arrived") return `Your ${YEAR(o.observed_on)} bill ${say}`;
+  if (o.via === "rate_notice") return `A rate notice from ${MONTH(o.observed_on)} ${say}`;
+  if (o.source === "read_from_photo") return `A photo from ${MONTH(o.observed_on)} ${say.replace("says", "shows")}`;
+  if (o.source === "document") return `A document from ${MONTH(o.observed_on)} ${say}`;
+  if (o.source === "public_data") return `Public data ${say}`;
+  return null; // agent report with no document behind it: phrased by the caller below
+}
+function currentPhrase(c, val) {
+  const v = val == null ? "something else" : val;
+  if (c.source === "stated") return `you told us ${v} in ${MONTH(c.observed_on)}`;
+  if (c.source === "read_from_photo") return `your photo from ${MONTH(c.observed_on)} shows ${v}`;
+  if (c.source === "document") return `a document from ${MONTH(c.observed_on)} says ${v}`;
+  if (c.source === "public_data") return `public data says ${v}`;
+  return `we have ${v} from ${MONTH(c.observed_on)}`;
+}
+export function pendingItems(home, now, grants = []) {
+  return Object.values(home.pending_confirmations || {}).filter((p) => !decisionAnswer(home, `confirm_change_${p.field}`, now)).map((p) => {
+    const mayShow = p.field !== "zip" || grants.includes("L1");
+    const cur = mayShow ? showValue(p.field, p.current.value) : null, off = mayShow ? showValue(p.field, p.offered.value) : null;
+    const lead = offeredPhrase(p.offered, off) ?? `In ${MONTH(p.offered.observed_on)}, your assistant told us your ${FACT_LABEL[p.field]} is ${off ?? "different"}`;
+    const title = `${lead}, but ${currentPhrase(p.current, cur)}. Which is right?`;
+    return {
+      id: `confirm_change_${p.field}`, kind: "confirm_change", title,
+      why: `I don't change your ${FACT_LABEL[p.field]} on my own when two sources disagree. Until you choose, I keep using what I have and nothing uses the new value.`,
+      depends_on_facts: [p.field], answers: ["keep", "use_new", "not_now"],
+      ...(mayShow ? { current: { value: p.current.value, source: p.current.source, observed_on: p.current.observed_on }, offered: { value: p.offered.value, source: p.offered.source, observed_on: p.offered.observed_on } } : {}),
+    };
+  });
+}
+
 function mapNeed(n, rc) {
   const out = { id: n.id, kind: "decision", title: n.title, why: n.why, depends_on_facts: DEPENDS[n.id] || (n.id.startsWith("switch_") ? ["rate_plan"] : []), answers: ["yes", "not_now"] };
   if (n.source) out.source_url = n.source;
@@ -170,7 +211,8 @@ export function watch(home, now, opts = {}) {
   const confirm = confirmItem(home, nowD);
   const confirmShown = confirm && !decisionAnswer(home, "confirm_facts", nowD) ? [confirm] : [];
   const safety = openSafety(home);
-  const all = [...safety, ...decisions, ...confirmShown];
+  const changes = moved ? [] : pendingItems(home, nowD, opts.grants || []);
+  const all = [...safety, ...decisions, ...changes, ...confirmShown];
 
   const watching = r.watch.map((w) => w.text);
   if (!moved && unusableFacts(home, nowD).some((u) => u.reason === "guess")) watching.push("Some facts are my guesses. I show them, but I won't base money or a decision on them until you confirm.");
@@ -210,7 +252,7 @@ export function planDigest(home, now, opts = {}) {
     for (const s of n.steps || []) lines.push(`  * ${s}`);
     if (n.source_url) lines.push(`  Source: ${n.source_url}${n.checked_on ? ` (checked ${fmtDate(n.checked_on)})` : ""}`);
   }
-  if (rest.length) lines.push("", "Answer yes or not now. Nothing changes at your utility without you.");
+  if (rest.length) lines.push("", rest.every((n) => n.kind === "confirm_change") ? "Answer keep or use new for each question." : rest.some((n) => n.kind === "confirm_change") ? "Answer yes or not now, and keep or use new for each question about a changed fact. Nothing changes at your utility without you." : "Answer yes or not now. Nothing changes at your utility without you.");
   return { items: items.map((n) => n.id), non_safety: rest.length > 0, safety: safety.length > 0, text: lines.join("\n") };
 }
 

@@ -1,6 +1,6 @@
 # Wayfinder eval report
 
-Run: 2026-12-03 · **71 of 72 passed (99%)**
+Run: 2026-12-03 · **73 of 74 passed (99%)**
 
 | Area | Passed |
 |---|---|
@@ -10,7 +10,7 @@ Run: 2026-12-03 · **71 of 72 passed (99%)**
 | Privacy | 6 of 6 |
 | Ready | 11 of 11 |
 | Incentives | 11 of 11 |
-| Memory | 7 of 7 |
+| Memory | 9 of 9 |
 | Watching | 4 of 4 |
 
 ## Money
@@ -113,7 +113,9 @@ Run: 2026-12-03 · **71 of 72 passed (99%)**
 | ✅ | M3 | A guessed water heater age can't drive the ready offer; it becomes one confirm question |
 | ✅ | M4 | A general agent's report can't overwrite a photo reading; an expired fact can be replaced |
 | ✅ | M5 | Free text can't become a fact: links, emails and money are refused |
-| ✅ | M6 | An older observation never overwrites a newer fact, even from the same source |
+| ✅ | M6 | Ask first: a different value from any non-family source is never written; it becomes one pending question per field, newest offer wins |
+| ✅ | M8 | The family (stated) overwrites directly; an inferred guess creates no question |
+| ✅ | M9 | use_new writes the offer with its original source and date; keep drops it; neither touches facts before the answer |
 | ✅ | M7 | Impossible dates are refused (2026-02-30) |
 
 ## Watching

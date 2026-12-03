@@ -149,7 +149,7 @@ export function normalizeOffered(facts, observedOn, now) {
 
 // ---------------------------------------------------------------- a home
 export function emptyHome(id, now = new Date()) {
-  return { schema: SCHEMA, home_id: id, created_at: parseNow(now).toISOString(), facts: {}, fact_history: [], events: [], decisions: {}, ready_packs: {}, agent_log: [], usage_profile: null, digests: [], last_watch_run: null, moved_on: null };
+  return { schema: SCHEMA, home_id: id, created_at: parseNow(now).toISOString(), facts: {}, fact_history: [], pending_confirmations: {}, events: [], decisions: {}, ready_packs: {}, agent_log: [], usage_profile: null, digests: [], last_watch_run: null, moved_on: null };
 }
 
 export function makeFact(field, value, source, observedOn, opts = {}) {
@@ -187,28 +187,63 @@ function archive(home, field, why, now) {
   home.fact_history = [...(home.fact_history || []), { field, ...home.facts[field], replaced_at: parseNow(now).toISOString(), why }].slice(-100);
 }
 
-// Apply offered facts with provenance. Returns applied fields and conflicts (kept value wins).
-// Rules (see agents/dev/notes.md, "Phase 2 fixes"): a weaker source never overwrites a stronger one,
-// and an older observation never overwrites a newer one. "stated" outranks everything.
-export function applyFacts(home, offered, { source, observedOn, now = new Date(), source_detail = null, confidence } = {}) {
-  const applied = [], conflicts = [];
-  for (const [field, value] of Object.entries(offered || {})) {
-    const prev = factView(home, field, now);
-    const prevUsable = isUsable(prev);
-    if (prev && prevUsable && JSON.stringify(prev.value) === JSON.stringify(value) && RANK[source] <= RANK[prev.source]) continue; // nothing new
-    if (prev && prevUsable && observedOn < prev.observed_on) {
-      conflicts.push({ field, kept: prev.value, kept_source: prev.source, offered: value, reason: "newer_fact" });
-      continue;
-    }
-    if (prev && prevUsable && RANK[prev.source] > RANK[source]) {
-      conflicts.push({ field, kept: prev.value, kept_source: prev.source, offered: value, reason: "stronger_source" });
-      continue;
-    }
+// Apply offered facts with provenance. Maggie's rule (Dec 3, 2026): "if there is hard truth (like an old
+// bill), confirm with user before overwrite. do not automatic overwrite." So:
+// - Empty or unusable (expired, guess, needs_confirming) fact: fill it.
+// - Same value: no change (a stronger or newer source refreshes the date and source).
+// - Different value from a usable fact:
+//     stated (the family)  -> overwrite directly; the family decides.
+//     inferred             -> dropped (listed as a conflict, no question).
+//     any other source     -> never overwrite, whatever the date or rank. Saved as ONE pending
+//                             confirmation per field (newest offer replaces an older one), asked as a question.
+// Pending offers live in home.pending_confirmations and are never read by toState(), so they can't reach
+// money or a decision before the family confirms.
+export function applyFacts(home, offered, { source, observedOn, now = new Date(), source_detail = null, confidence, via = null } = {}) {
+  const applied = [], conflicts = [], pending = [];
+  home.pending_confirmations = home.pending_confirmations || {};
+  const write = (field, value) => {
     archive(home, field, "updated", now);
     home.facts[field] = makeFact(field, value, source, observedOn, { source_detail, confidence, recorded_at: parseNow(now).toISOString() });
+    delete home.pending_confirmations[field];
     applied.push(field);
+  };
+  for (const [field, value] of Object.entries(offered || {})) {
+    const prev = factView(home, field, now);
+    if (!prev || !isUsable(prev)) { write(field, value); continue; }
+    if (JSON.stringify(prev.value) === JSON.stringify(value)) {
+      delete home.pending_confirmations[field]; // newer evidence agrees with what we have
+      if (RANK[source] >= RANK[prev.source] && observedOn > prev.observed_on) write(field, value);
+      continue;
+    }
+    if (source === "stated") { write(field, value); continue; }
+    const base = { field, kept: prev.value, kept_source: prev.source, kept_observed_on: prev.observed_on, offered: value };
+    if (source === "inferred") { conflicts.push({ ...base, reason: "inferred_dropped" }); continue; }
+    home.pending_confirmations[field] = {
+      field,
+      current: { value: prev.value, source: prev.source, observed_on: prev.observed_on },
+      offered: { value, source, observed_on: observedOn, source_detail, confidence: confidence ?? null, via },
+      created_at: parseNow(now).toISOString(),
+    };
+    conflicts.push({ ...base, reason: "needs_confirmation" });
+    pending.push(field);
   }
-  return { applied, conflicts };
+  return { applied, conflicts, pending };
+}
+
+// The family's answer to a pending confirmation. "use_new" writes the offer with its original source and
+// date (the old fact goes to history); "keep" drops the offer.
+export function resolvePending(home, field, choice, now) {
+  const p = home.pending_confirmations?.[field];
+  if (!p) return false;
+  if (choice === "use_new") {
+    archive(home, field, "replaced_by_confirmed_offer", now);
+    const o = p.offered;
+    home.facts[field] = makeFact(field, o.value, o.source, o.observed_on, { source_detail: o.source_detail, confidence: o.confidence ?? undefined, recorded_at: parseNow(now).toISOString() });
+  } else {
+    home.fact_history = [...(home.fact_history || []), { field, ...p.offered, rejected_at: parseNow(now).toISOString(), why: "offer_rejected_by_family" }].slice(-100);
+  }
+  delete home.pending_confirmations[field];
+  return true;
 }
 
 export function expireFacts(home, fields, onDay, reason, now) {

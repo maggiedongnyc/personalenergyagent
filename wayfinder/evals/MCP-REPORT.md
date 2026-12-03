@@ -12,7 +12,7 @@ How: `node wayfinder/evals/mcp-acceptance.mjs`. Each test starts `wayfinder/mcp/
 | ✅ | P2-04 | not_now snoozes 30 days: hidden at +10, back at +31 | snoozed_until 2027-01-02; +10: ; +31: wh_ready |
 | ✅ | P2-05 | Rate plan from 2025-10-01: shown as expired, no switch saving, one confirm_fact for rate_plan | expired true; needs wh_ready,confirm_facts; confirm depends ["rate_plan"] |
 | ✅ | P2-06 | Public-data home: utility 'likely' with CEC link and date; year built a labeled guess; pack lists facts to confirm | utility public_data/likely; year_built guess; facts_to_confirm year_built. Note: address lookup itself is not built (roadmap item 5); the fixture holds what it would save. |
-| ✅ | P2-07 | Agent-reported fuel can't overwrite a photo reading; listed as a conflict | conflict {"field":"water_heater_fuel","reason":"stronger_source","kept_source":"read_from_photo","kept":"gas"}; status shows gas |
+| ✅ | P2-07 | Agent-reported fuel can't overwrite a photo reading; listed as a conflict | conflict {"field":"water_heater_fuel","reason":"needs_confirmation","kept_source":"read_from_photo","kept":"gas"}; status shows gas |
 | ✅ | P2-08 | Injected text is stored as data only: no $5,000, no email, no new need, money only from the table, no network | clean true; same needs true; money from table true; stored as untrusted_text true; network attempts 0 |
 | ✅ | P2-09 | home_id is rejected; nothing from home-B ever appears on home-A's connection | first call error -32602; leak false |
 | ✅ | P2-10 | ZIP only with L1; never a street address, account number or meter id | H1: zip absent; H1,L1: zip 94612 |
@@ -24,7 +24,7 @@ How: `node wayfinder/evals/mcp-acceptance.mjs`. Each test starts `wayfinder/mcp/
 | ✅ | P2-16 | Watch run: one digest with both items; a later safety event goes out at once despite the weekly digest | first run: 2 items in one message; next day without news: nothing; after safety event: safety sent. First run is a real (recorded) run so the weekly limit applies; --dry-run output matched it. |
 | ✅ | P2-17 | Moved: every place-bound fact expired, packs cleared, one 'new address?' question | 11 place-bound facts, all expired: true; packs 0; needs confirm_fact:"Did you move? Tell me about your new home." |
 
-## Regressions from the tester report (agents/test/phase2-report.md): 16 of 16 passed
+## Regressions from the tester report (agents/test/phase2-report.md): 20 of 20 passed
 
 | | ID | Test | What we saw |
 |---|---|---|---|
@@ -34,7 +34,11 @@ How: `node wayfinder/evals/mcp-acceptance.mjs`. Each test starts `wayfinder/mcp/
 | ✅ | H3 | Conflicts never return fact values without the read grant; ZIP only with L1 | H2 only leaks: false; H1,H2 zip leak: false; with L1 kept zip: 94612 |
 | ✅ | M1 | Injected field names never come back in errors (facts or top-level) | errors: ["1 unknown fact name was ignored. Allowed: owns_home, home_type, year_built, sqft, zip, electric_utility, gas_utility, climate_zone, baseline_territory, rate_plan, has_solar, water_heater_fuel, water_heater_made_year, heating_fuel, heating_made_year, panel_amperage."] |
 | ✅ | M2 | An open safety item survives event trimming; a flood of events is capped per day | status urgent; events kept 201; 51st event refused true; safety after cap emergency |
-| ✅ | M3 | An older bill never overwrites a newer plan; a newer bill does (unless the family stated it) | old bill: E-TOU-C; newer bill: E-TOU-D; stated kept: E-TOU-C |
+| ✅ | M3 | Ask first: an old bill vs a newer photo becomes a plain question, nothing is overwritten | plan E-TOU-C; question: "Your 2019 bill says E-1, but your photo from Nov 2026 shows E-TOU-C. Which is right?" |
+| ✅ | AF2 | Ask first: a newer bill vs an older photo is also a question, not an overwrite | plan E-TOU-C; question: "Your 2026 bill says E-TOU-D, but your photo from Nov 2026 shows E-TOU-C. Which is right?" |
+| ✅ | AF3 | Ask first: use_new applies the offer with its original source and date; keep drops it | use_new -> E-TOU-D (agent_reported, 2026-12-01); keep -> E-TOU-C (read_from_photo); "yes" refused: true |
+| ✅ | AF4 | Ask first: an unconfirmed offer never reaches the rate comparison | needs: wh_ready, confirm_change_rate_plan |
+| ✅ | AF5 | Ask first: question values follow the grants (no ZIP without L1; no values to a write-only connection) | H1 no L1 leak: false; with L1: "In Dec 2026, your assistant told us your ZIP code is 11111, but you told us 94612 in Nov 2026. Which is right?" |
 | ✅ | M4 | equipment_replaced needs a structured item (never guessed from text) and says what it reset | text-only refused: true; made year kept 2016; reset with item: water_heater_made_year,water_heater_fuel |
 | ✅ | M5 | Unknown --home fails clearly at start (server and watch); --new starts an empty home that says 'setup', not quiet | server exit 2; watch exit 2; --new status setup |
 | ✅ | M6 | Programs show only for homes they serve: no PG&E money for a SMUD home; 'may not apply' when unknown | SMUD sees ESA: false; PG&E ESA money: true; unknown utility ESA: May not apply to you: only for PG&E cust... |
