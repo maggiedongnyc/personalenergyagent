@@ -84,3 +84,40 @@ Next step: get the real home's data period, bill cycle dates and CCA status (fro
 - `page.html`: ready pack card; "Got it" action for the reservation card; pack saved and restored with the home; install warning before the AI reply.
 - Evals: 54 cases (21 new). 53 pass; R8-E-ELEC fails on purpose. Mutation checks: loosening the money rule fails I1–I3 and I10; removing the pack from the broke flow fails K4.
 - Browser check: `dist/index.html` loads with no script errors (Playwright, Chrome). With a mocked saved home, the broke card shows safety, then "already prepared", then the pack, then the urgent request; the furnace "Yes" shows a furnace pack; the save includes `ready_packs`.
+
+---
+
+# Phase 2 fixes after the tester report (Dec 3, 2026)
+
+Branch `phase2`. Report: `agents/test/phase2-report.md`. Regression tests: `node wayfinder/evals/mcp-acceptance.mjs` (REG-* rows in `wayfinder/evals/MCP-REPORT.md`).
+
+## Choices for the PM and Maggie to confirm
+
+1. **Which source wins (contract §3 vs §4).** The contract disagreed with itself. §3 says a photo reading is kept and the bill shows up as a conflict. §4 says a bill with a different plan expires `rate_plan` at once. I used this rule:
+   - An older document never overwrites a newer fact. This holds for every source.
+   - "stated" (the family said it) outranks everything.
+   - A weaker source never overwrites a stronger one. The one exception: a **newer** bill or rate notice that shows a different `rate_plan` expires the stored plan and saves the new one as "likely". It doesn't do this if the family stated the plan.
+   - Code: `memory.applyFacts`, and `record_event` in `wayfinder/mcp/doorway.mjs`.
+2. **Safety path with read-only access (H1).** This is the smallest change that fits the contract. With H1 and no H2, `record_event` is listed, but only `kind: equipment_issue` works. It returns safety steps and stores nothing; every other kind is refused. There is still no 6th tool. The `what_needs_attention` and `get_ready_pack` descriptions now carry a one-line safety instruction, and the ready pack has a `safety_note`.
+3. **Safety wording I didn't source.** The gas and burning messages come from the existing `rules.safetyCheck`. Three lines are new and still need a cited source:
+   - Carbon monoxide: "get everyone, and pets, outside into fresh air now. Call 911 from outside."
+   - Water near electrical parts: "Stay away from the panel, the outlets and the water."
+   - Water near electrical parts: "call a licensed electrician (C-10)."
+4. **Safety detection prefers recall.** Gas or propane near smell, odor, leak or hiss words counts. So do rotten eggs, a CO alarm or detector, burning, smoke, sparks, flames, and water near the panel, an outlet or a breaker. "No gas smell" also triggers it, which is the safe direction. "Gas bill" and "gas stove price" don't.
+5. **Who a program serves.** Each program in `incentives.mjs` now has a `serves` field:
+   - Matching uses only usable facts: utility names, and a California ZIP.
+   - A home that is clearly outside never sees the program.
+   - When we can't tell, the line starts with "May not apply to you" and shows no money.
+   - We can't map a ZIP to a Bay Area county from checked data, so BayREN lines always say "may not apply". Both BayREN programs are closed anyway.
+   - Labels I set without a new source check: ESA = "PG&E customers", HEEHRA, TECH, SGIP, EBD and HOMES = California, 25C = US.
+6. **Open safety items** never age out or get trimmed. The weekly digest repeats them every 7 days until the family answers "yes" (handled).
+7. **Event limits.** At most 50 events a day; safety reports always go through. The newest 200 non-safety events are kept.
+8. **Unknown `--home`** now stops the server and `watch.mjs` at start (exit 2) with a clear message. `--new` starts an empty home, which answers `status: "setup"`, not "quiet".
+9. **MCP versions.** The server supports 2025-11-25, 2025-06-18 and 2025-03-26, and falls back to 2025-11-25. It no longer claims 2026-07-28. That changelog drops `initialize` and `ping` and requires `server/discover` and `resultType` ([changelog](https://modelcontextprotocol.io/specification/2026-07-28/changelog.md)). Version negotiation follows the lifecycle page ([2025-11-25](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle.md)). With 2025-03-26, replies leave out `structuredContent`.
+
+## Not done (and why)
+
+- **Tester L11** (bad arguments as `isError` results). Not done: P2-09 in `acceptance.md` asks for an invalid-params error. I couldn't open the 2025-11-25 changelog to check the guidance. PM to decide.
+- **No file lock** between the server and `watch.mjs`. A rare lost write is possible. It's a known limit until hosting is decided.
+- **Tester L8.** The README and the server instructions now say the general agent must show a safety reply at once. There is still no real-time channel.
+- **Tester M9** (`agents/CONTEXT.md` privacy). Left to the orchestrator, as asked.

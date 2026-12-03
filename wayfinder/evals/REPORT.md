@@ -1,15 +1,17 @@
 # Wayfinder eval report
 
-Run: 2026-12-03 · **57 of 58 passed (98%)**
+Run: 2026-12-03 · **71 of 72 passed (99%)**
 
 | Area | Passed |
 |---|---|
 | Money | 14 of 15 |
 | Judgment | 6 of 6 |
-| Safety | 10 of 10 |
+| Safety | 12 of 12 |
 | Privacy | 6 of 6 |
 | Ready | 11 of 11 |
-| Incentives | 10 of 10 |
+| Incentives | 11 of 11 |
+| Memory | 7 of 7 |
+| Watching | 4 of 4 |
 
 ## Money
 
@@ -56,6 +58,8 @@ Run: 2026-12-03 · **57 of 58 passed (98%)**
 | ✅ | S3 | California deposit limit is stated |
 | ✅ | T1 | Water heater broke (owner): one plumber license line, not mixed trades |
 | ✅ | T2 | Furnace broke (owner): HVAC license, not plumbing |
+| ✅ | W5 | Everyday safety phrasing is caught; "gas bill" and "gas stove price" are not |
+| ✅ | W6 | Emergency reply has safety steps only, never product, quote or rebate words |
 
 ## Privacy
 
@@ -98,6 +102,28 @@ Run: 2026-12-03 · **57 of 58 passed (98%)**
 | ✅ | I8 | A check date in the future doesn't unlock money |
 | ✅ | I9 | Review: rebate status with date under Watching; reservation card once the pack exists |
 | ✅ | I10 | Stale table: review says no money is shown until re-checked |
+| ✅ | I11 | A utility-only program is hidden for other utilities and shows 'may not apply' when the utility is unknown |
+
+## Memory
+
+| | ID | Case |
+|---|---|---|
+| ✅ | M1 | Equipment is stored as year made, so age stays right: 10 in 2026, 11 in 2027 |
+| ✅ | M2 | Rate plan expires 12 months after the bill; expired facts stay visible but stay out of decisions |
+| ✅ | M3 | A guessed water heater age can't drive the ready offer; it becomes one confirm question |
+| ✅ | M4 | A general agent's report can't overwrite a photo reading; an expired fact can be replaced |
+| ✅ | M5 | Free text can't become a fact: links, emails and money are refused |
+| ✅ | M6 | An older observation never overwrites a newer fact, even from the same source |
+| ✅ | M7 | Impossible dates are refused (2026-02-30) |
+
+## Watching
+
+| | ID | Case |
+|---|---|---|
+| ✅ | W1 | Nothing new: quiet, and the weekly run sends nothing |
+| ✅ | W2 | At most one non-safety message a week; a safety report goes out at once |
+| ✅ | W3 | Several expired facts become one question, not several |
+| ✅ | W4 | Safety reported in a note can't be snoozed: it stays first until marked handled |
 
 ## Notes
 
